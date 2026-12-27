@@ -6,6 +6,7 @@ import app.wedeep.core.model.TimeAdjustment
 import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -248,6 +249,145 @@ class ChatEditorRepository(private val hub: WeChatHub) {
     /** True when at least one EDIT operation still has unrestored changes. */
     @Synchronized fun hasUnrestoredEdits(account: String): Boolean =
         history(account).any { it.kind == "EDIT" && it.remaining > 0 }
+
+    /** A message whose stored time looks wrong, with the value to restore when known. */
+    data class TimeIssue(
+        val msgId: Long,
+        val talker: String,
+        val current: Long,
+        val suggested: Long?,
+        val reason: String,
+    )
+
+    /**
+     * Finds messages whose time is implausible or still carries an unrestored edit.
+     * The suggested value is the original time recorded by an earlier edit, or the
+     * previous message's time when a future timestamp has no recorded original.
+     */
+    @Synchronized fun detectTimeIssues(account: String, scope: EditScope, cancelled: () -> Boolean = { false }): List<TimeIssue> {
+        val now = System.currentTimeMillis()
+        val zone = TimeZone.getDefault().id
+        return open(account, cancelled).use { db ->
+            val originals = HashMap<Long, Long>()
+            db.rawQuery("SELECT msgId, beforeTime FROM __wd_changes WHERE reverted=0 ORDER BY rowid", null).use { c ->
+                while (c.moveToNext()) originals.putIfAbsent(c.getLong(0), c.getLong(1))
+            }
+            val issues = ArrayList<TimeIssue>()
+            val previous = HashMap<String, Long>()
+            queryScope(db, scope) { c ->
+                guard(account, cancelled)
+                val id = c.getLong(c.getColumnIndexOrThrow("msgId"))
+                val talker = c.getString(c.getColumnIndexOrThrow("talker"))
+                val current = c.getLong(c.getColumnIndexOrThrow("createTime"))
+                val original = originals[id]
+                val year = Calendar.getInstance().apply { timeInMillis = current }.get(Calendar.YEAR)
+                val reason = when {
+                    original != null && original != current -> "曾被修改，原记录时间为 ${formatTime(original, zone)}"
+                    current > now + 86_400_000L -> "时间晚于当前时间"
+                    year < 2009 -> "时间早于微信上线年份"
+                    else -> null
+                }
+                if (reason != null) {
+                    issues += TimeIssue(id, talker, current, original ?: previous[talker] ?: now, reason)
+                }
+                previous[talker] = current
+            }
+            issues.sortedWith(compareBy({ it.talker }, { it.current }))
+        }
+    }
+
+    /** Restores every suggested value of [issues] in one transaction. */
+    @Synchronized fun repairTimeIssues(account: String, issues: List<TimeIssue>, cancelled: () -> Boolean = { false }): Int {
+        val actionable = issues.filter { it.suggested != null && it.suggested != it.current }
+        require(actionable.isNotEmpty()) { "没有可修复的时间" }
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                val op = operation(db, "REPAIR", "异常时间修复", TimeZone.getDefault().id)
+                var repaired = 0
+                for (issue in actionable) {
+                    guard(account, cancelled)
+                    val row = db.rawQuery("SELECT createTime, talker FROM message WHERE msgId=?", arrayOf(issue.msgId.toString())).use { c ->
+                        if (c.moveToFirst()) c.getLong(0) to c.getString(1) else null
+                    } ?: continue
+                    if (row.first != issue.current) continue
+                    val beforeHash = rowHash(db, issue.msgId)
+                    db.compileStatement("UPDATE message SET createTime=? WHERE msgId=? AND createTime=?").use { s ->
+                        s.bindLong(1, issue.suggested!!); s.bindLong(2, issue.msgId); s.bindLong(3, issue.current)
+                        check(s.executeUpdateDelete() == 1) { "消息时间已变化：${issue.msgId}" }
+                    }
+                    db.execSQL(
+                        "INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash) VALUES(?,?,?,?,?,?,?)",
+                        arrayOf<Any?>(op, issue.msgId, row.second, issue.current, issue.suggested, beforeHash, rowHash(db, issue.msgId)),
+                    )
+                    repaired++
+                }
+                require(repaired > 0) { "没有时间被修复" }
+                syncSummaries(db, op, actionable.mapTo(linkedSetOf()) { it.talker })
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful(); repaired
+            } finally { db.endTransaction() }
+        }
+    }
+
+    /** Sets the time of one message in the draft; recorded as an EDIT operation. */
+    @Synchronized fun setMessageTime(account: String, msgId: Long, newTimeMs: Long, zone: String = TimeZone.getDefault().id,
+        cancelled: () -> Boolean = { false }): String {
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                val row = db.rawQuery("SELECT createTime, talker FROM message WHERE msgId=?", arrayOf(msgId.toString())).use { c ->
+                    if (c.moveToFirst()) c.getLong(0) to c.getString(1) else null
+                } ?: throw EditConflict("消息不存在：$msgId")
+                if (row.first == newTimeMs) throw EditConflict("时间没有变化")
+                val op = operation(db, "EDIT", "单条时间", zone)
+                val beforeHash = rowHash(db, msgId)
+                db.compileStatement("UPDATE message SET createTime=? WHERE msgId=? AND createTime=?").use { s ->
+                    s.bindLong(1, newTimeMs); s.bindLong(2, msgId); s.bindLong(3, row.first)
+                    check(s.executeUpdateDelete() == 1) { "消息时间已变化，请重试" }
+                }
+                db.execSQL(
+                    "INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash) VALUES(?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(op, msgId, row.second, row.first, newTimeMs, beforeHash, rowHash(db, msgId)),
+                )
+                syncSummaries(db, op, setOf(row.second))
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful(); "已修改 1 条消息时间"
+            } finally { db.endTransaction() }
+        }
+    }
+
+    /** Replaces the stored content of one message; the conversation digest follows when it matches. */
+    @Synchronized fun setMessageContent(account: String, msgId: Long, newContent: String,
+        cancelled: () -> Boolean = { false }): String {
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                val row = db.rawQuery("SELECT content, talker, createTime FROM message WHERE msgId=?", arrayOf(msgId.toString())).use { c ->
+                    if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getLong(2)) else null
+                } ?: throw EditConflict("消息不存在：$msgId")
+                if (row.first == newContent) throw EditConflict("内容没有变化")
+                val op = operation(db, "EDIT", "单条内容", TimeZone.getDefault().id)
+                val beforeHash = rowHash(db, msgId)
+                db.compileStatement("UPDATE message SET content=? WHERE msgId=? AND content=?").use { s ->
+                    s.bindString(1, newContent); s.bindLong(2, msgId); s.bindString(3, row.first)
+                    check(s.executeUpdateDelete() == 1) { "消息内容已变化，请重试" }
+                }
+                db.execSQL(
+                    "INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash) VALUES(?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(op, msgId, row.second, row.third, row.third, beforeHash, rowHash(db, msgId)),
+                )
+                if (scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rconversation'") != "0") {
+                    db.execSQL("UPDATE rconversation SET digest=? WHERE username=? AND digest=?", arrayOf<Any?>(newContent, row.second, row.first))
+                }
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful(); "已修改 1 条消息内容"
+            } finally { db.endTransaction() }
+        }
+    }
+
+    private fun formatTime(ms: Long, zone: String): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone(zone) }.format(Date(ms))
 
     /** Serializes artifact capture against preview/apply/restore. All outputs remain derived files. */
     @Synchronized fun exportEncryptedArtifact(account: String, cancelled: () -> Boolean = { false },

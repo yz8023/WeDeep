@@ -51,6 +51,8 @@ import com.zeroui.template.feature.welcome.WelcomeScreen
 import com.zeroui.template.feature.wechat.AccountDetailScreen
 import com.zeroui.template.feature.wechat.AccountsScreen
 import com.zeroui.template.feature.wechat.ChatEditScreen
+import com.zeroui.template.feature.wechat.ConversationSearchScreen
+import com.zeroui.template.feature.wechat.GroupMembersScreen
 import com.zeroui.template.feature.wechat.ChatScreen
 import com.zeroui.template.feature.wechat.ExportScreen
 import com.zeroui.template.feature.wechat.MediaGridScreen
@@ -218,6 +220,10 @@ private fun AppNavGraph(pageTransition: PageTransition, blocks: List<Block>) {
         page<AppRoute.Export>(controller) { route -> ExportScreen(talker = route.talker, onBack = { controller.pop() }) }
         page<AppRoute.MediaGrid>(controller) { route -> MediaGridScreen(talker = route.talker, onBack = { controller.pop() },onNavigate = navigate) }
         page<AppRoute.ChatEdit>(controller) { route -> ChatEditScreen(talker = route.talker, onBack = { controller.pop() }) }
+        page<AppRoute.ChatSearch>(controller) { route ->
+            ConversationSearchScreen(talker = route.talker, onBack = { controller.pop() }, onNavigate = navigate)
+        }
+        page<AppRoute.GroupMembers>(controller) { route -> GroupMembersScreen(talker = route.talker, onBack = { controller.pop() }) }
         page<AppRoute.AiAnalysis>(controller) { route ->
             AiAnalysisScreen(
                 talker = route.talker,

@@ -5,6 +5,7 @@ import android.database.MatrixCursor
 import android.database.sqlite.SQLiteDatabase
 import app.wedeep.core.model.DisplayNames
 import app.wedeep.core.model.Content
+import app.wedeep.core.model.Kind
 import app.wedeep.core.model.MessageParser
 import java.io.Closeable
 import java.io.File
@@ -101,15 +102,15 @@ class ChatDb(plain: File) : Closeable {
     private val lock = ReentrantReadWriteLock()
     @Volatile private var closed = false
     private val names = ConcurrentHashMap<String, String>()
-    private val tables: Set<String> = queryStrings("SELECT name FROM sqlite_master WHERE type='table'").toSet()
+    internal val tables: Set<String> = queryStrings("SELECT name FROM sqlite_master WHERE type='table'").toSet()
 
     /** Runs [sql] and hands the cursor to [block] while the database is held open. */
-    private inline fun <T> query(sql: String, args: Array<String>?, block: (Cursor) -> T): T = lock.read {
+    internal inline fun <T> query(sql: String, args: Array<String>?, block: (Cursor) -> T): T = lock.read {
         val cursor = if (closed) MatrixCursor(emptyArray()) else db.rawQuery(sql, args)
         cursor.use(block)
     }
 
-    private fun columns(table: String): Set<String> =
+    internal fun columns(table: String): Set<String> =
         query("PRAGMA table_info($table)", null) { c ->
             buildSet { while (c.moveToNext()) add(c.getString(1)) }
         }
@@ -272,7 +273,7 @@ class ChatDb(plain: File) : Closeable {
         return out
     }
 
-    private fun readMessage(c: Cursor): ChatMessage {
+    internal fun readMessage(c: Cursor): ChatMessage {
         val talker = c.str("talker")
         val type = c.getInt(c.getColumnIndexOrThrow("type"))
         val isSend = c.lng("isSend") == 1L
@@ -301,7 +302,7 @@ class ChatDb(plain: File) : Closeable {
         )
     }
 
-    private val select = "SELECT msgId, msgSvrId, type, isSend, createTime, talker, content, imgPath FROM message"
+    internal val select = "SELECT msgId, msgSvrId, type, isSend, createTime, talker, content, imgPath FROM message"
 
     private fun pivot(talker: String, id: Long): Long? =
         query("SELECT createTime FROM message WHERE talker=? AND msgId=?", arrayOf(talker,id.toString())) {
@@ -414,6 +415,108 @@ class ChatDb(plain: File) : Closeable {
 
     fun countMessages(talker: String): Long =
         query("SELECT COUNT(*) FROM message WHERE talker = ?", arrayOf(talker)) { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+
+/** Content categories offered by the chat search, mirroring WeChat's filter chips. */
+enum class ChatCategory(val label: String) {
+    Link("链接"), Image("图片"), Voice("语音"), Video("视频"), File("文件"),
+    RedPacket("红包"), MiniProgram("小程序"), LocationCard("位置名片"), Gift("礼物"),
+}
+
+/** True when a parsed message kind belongs to the category. */
+fun ChatCategory.matches(kind: Kind): Boolean = when (this) {
+    ChatCategory.Link -> kind == Kind.Link
+    ChatCategory.Image -> kind == Kind.Image
+    ChatCategory.Voice -> kind == Kind.Voice
+    ChatCategory.Video -> kind == Kind.Video
+    ChatCategory.File -> kind == Kind.File
+    ChatCategory.RedPacket -> kind == Kind.RedPacket
+    ChatCategory.MiniProgram -> kind == Kind.MiniProgram
+    ChatCategory.LocationCard -> kind == Kind.Location || kind == Kind.Card
+    ChatCategory.Gift -> kind == Kind.Transfer
+}
+
+private val CategoryFamilies: Map<ChatCategory, List<Int>> = mapOf(
+    ChatCategory.Link to listOf(49),
+    ChatCategory.Image to listOf(3),
+    ChatCategory.Voice to listOf(34),
+    ChatCategory.Video to listOf(43, 62),
+    ChatCategory.File to listOf(49),
+    ChatCategory.RedPacket to listOf(49),
+    ChatCategory.MiniProgram to listOf(49),
+    ChatCategory.LocationCard to listOf(48, 42),
+    ChatCategory.Gift to listOf(49),
+)
+
+private fun escapeLike(text: String): String =
+    text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+/** A member of a group chat, resolved through the address book when possible. */
+data class GroupMember(val username: String, val name: String, val nickname: String, val remark: String)
+
+/**
+ * Keyword plus category search of one conversation.
+ * Categories prefilter on the stored type family; app messages (type 49) are then
+ * checked against the parsed kind because their subtype lives inside the body.
+ */
+fun ChatDb.searchMessages(
+    talker: String,
+    keyword: String,
+    categories: Set<ChatCategory> = emptySet(),
+    limit: Int = 500,
+): List<ChatMessage> {
+    require(limit in 1..5000)
+    val families = categories.flatMap { CategoryFamilies[it].orEmpty() }.distinct()
+    val typeClause = if (families.isEmpty()) "" else "AND (type & 65535) IN (${families.joinToString(",")})"
+    val likeClause = if (keyword.isBlank()) "" else "AND content LIKE ? ESCAPE '\\'"
+    val args = buildList {
+        add(talker)
+        if (keyword.isNotBlank()) add("%${escapeLike(keyword)}%")
+    }.toTypedArray()
+    return query(
+        "$select WHERE talker=? $typeClause $likeClause ORDER BY createTime DESC, msgId DESC LIMIT $limit",
+        args,
+    ) { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val m = readMessage(c)
+                if (categories.isEmpty() || categories.any { it.matches(m.content.kind) }) add(m)
+            }
+        }
+    }
+}
+
+/** One message by id, or null when it does not belong to [talker]. */
+fun ChatDb.message(talker: String, msgId: Long): ChatMessage? =
+    query("$select WHERE talker=? AND msgId=?", arrayOf(talker, msgId.toString())) { c ->
+        if (c.moveToFirst()) readMessage(c) else null
+    }
+
+/** Members of a group chat, in the order WeChat stores them. */
+fun ChatDb.groupMembers(talker: String): List<GroupMember> {
+    if (!talker.endsWith("@chatroom") || "chatroom" !in tables) return emptyList()
+    val cols = columns("chatroom")
+    val key = listOf("chatroomname", "username").firstOrNull { it in cols } ?: return emptyList()
+    if ("memberlist" !in cols) return emptyList()
+    val list = query("SELECT memberlist FROM chatroom WHERE $key=?", arrayOf(talker)) { c ->
+        if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+    }
+    val nicknames = HashMap<String, Pair<String, String>>()
+    if ("rcontact" in tables) {
+        query("SELECT username, nickname, conRemark FROM rcontact", null) { c ->
+            while (c.moveToNext()) nicknames[c.getString(0)] = c.getString(1).orEmpty() to c.getString(2).orEmpty()
+        }
+    }
+    return list.split(';').map { it.trim() }.filter { it.isNotBlank() }.map { username ->
+        val pair = nicknames[username]
+        GroupMember(
+            username = username,
+            name = DisplayNames.preferred(pair?.second.orEmpty(), pair?.first.orEmpty(), username),
+            nickname = pair?.first.orEmpty(),
+            remark = pair?.second.orEmpty(),
+        )
+    }
+}
 
     /** True when the schema has the columns the reader needs. */
     fun isCompatible(): Boolean = "message" in tables && listOf("msgId", "type", "createTime", "talker", "content").all { it in messageColumns }

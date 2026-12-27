@@ -53,6 +53,12 @@ sealed interface AppRoute : NavKey {
     data class ChatEdit(val talker: String) : AppRoute
 
     @Serializable
+    data class ChatSearch(val talker: String) : AppRoute
+
+    @Serializable
+    data class GroupMembers(val talker: String) : AppRoute
+
+    @Serializable
     data class AiAnalysis(val talker: String = "") : AppRoute
 
     @Serializable
@@ -69,7 +75,7 @@ sealed interface AppRoute : NavKey {
 /** The feature a page belongs to, or null for pages the service cannot turn off on their own. */
 fun AppRoute.feature(): Feature? = when (this) {
     AppRoute.Accounts, is AppRoute.AccountDetail -> Feature.Accounts
-    is AppRoute.Chat, is AppRoute.MediaGrid -> Feature.Chat
+    is AppRoute.Chat, is AppRoute.MediaGrid, is AppRoute.ChatSearch, is AppRoute.GroupMembers -> Feature.Chat
     is AppRoute.Export -> Feature.Export
     is AppRoute.ChatEdit -> Feature.Edit
     is AppRoute.AiAnalysis, AppRoute.AiHistory, AppRoute.AiProvider -> Feature.Ai

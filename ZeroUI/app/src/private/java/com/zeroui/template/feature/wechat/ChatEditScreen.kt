@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.wedeep.core.model.TimeAdjustment
 import com.zeroui.kit.components.*
+import com.zeroui.kit.theme.ZeroTheme
 import com.zeroui.template.wechat.*
 import java.text.ParsePosition
 import java.text.SimpleDateFormat
@@ -42,6 +43,8 @@ import kotlinx.coroutines.*
     var restoreRequest by remember { mutableStateOf<String?>(null) }
     var includeSelected by remember { mutableStateOf(false) }
     var writeConfirm by remember { mutableStateOf(false) }
+    var issues by remember { mutableStateOf<List<ChatEditorRepository.TimeIssue>>(emptyList()) }
+    var checked by remember { mutableStateOf(false) }
     val active = account != null && !invalidated && current == account
     val isRootAccount = account?.let { hub.workspace.readMeta(it)?.source == Source.Root.name } ?: false
     val hasEdits = history.any { it.kind == "EDIT" && it.remaining > 0 }
@@ -132,6 +135,24 @@ import kotlinx.coroutines.*
             item { AccentBanner("固定账号 · ${account?.takeLast(12).orEmpty()}\n" + if(isRootAccount) "编辑副本与原始快照分离；可通过 root 写回微信（先备份、强停、安装并校验，失败自动还原）。" else "编辑副本与原始快照分离；当前账号不是通过 root 读取的，无法直接写入微信，可生成离线安装包。",itemModifier) }
             if(message.isNotEmpty()) item { AccentBanner(message,itemModifier,danger=invalidated) }
             if(busy) item { ProgressCard("正在处理编辑副本…",null,cancelText="取消",onCancel={ cancelFlag.set(true) }) }
+            item { SectionTitle("异常时间检测") }
+            item { Text("自动找出：曾被编辑但时间未还原、晚于当前 24 小时、早于 2009 年的消息。修复只改编辑副本，可在下方恢复。",itemModifier) }
+            item { TextButton(text="检测异常时间",enabled=active && !busy,onClick={
+                var found: List<ChatEditorRepository.TimeIssue> = emptyList()
+                run(completed={ issues=found; checked=true }) { found=hub.editorRepo.detectTimeIssues(account!!,EditScope(talker.takeIf { it.isNotBlank() }),::cancelled); "检测完成：异常 ${found.size} 条" }
+            },modifier=itemModifier.fillMaxWidth()) }
+            if(checked && issues.isEmpty()) item { Text("未发现异常时间",itemModifier) }
+            if(issues.isNotEmpty()) {
+                item { TextButton(text="一键修复 ${issues.size} 条",variant=ButtonVariant.Primary,enabled=active && !busy,onClick={
+                    val list=issues
+                    run(completed={ issues=emptyList() }) { val n=hub.editorRepo.repairTimeIssues(account!!,list,::cancelled); "已修复 $n 条（编辑副本，可在下方恢复）" }
+                },modifier=itemModifier.fillMaxWidth()) }
+                items(issues,key={ "issue-${it.msgId}" }) { issue -> Column(itemModifier) {
+                    Text("#${issue.msgId} · ${issue.reason}",fontSize=13.sp)
+                    Text("当前 ${time(issue.current)} → 建议 ${issue.suggested?.let { time(it) } ?: "无建议"}",fontSize=12.sp,color=ZeroTheme.colors.contentMuted)
+                } }
+            }
+            item { SectionTitle("手动调整时间") }
             item { DropdownPreference(title="修改范围",items=listOf("当前会话","勾选消息","当前账号全部"),selectedIndex=mode,onSelectedIndexChange={ mode=it },enabled=active && !busy && talker.isNotBlank()) }
             item { Row(itemModifier) {
                 TextButton(text=if(absolute) "指定时间 ✓" else "指定时间",enabled=active && !busy,onClick={ absolute=true })
