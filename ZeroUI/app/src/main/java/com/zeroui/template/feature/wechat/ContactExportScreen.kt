@@ -114,7 +114,7 @@ class ContactExportViewModel(private val hub: WeChatHub, private val accountId: 
                 val file = hub.media.avatar(accountId, row.id)
                 if (file != null && file.isFile && file.length() > 0) {
                     val mime = if (file.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
-                    val uri = "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(file.readBytes())
+                    val uri = "data:$mime;base64," + android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
                     if (format != ContactFormat.XLSX || uri.length <= 30_000) out = out.copy(avatar = uri)
                 }
             }
