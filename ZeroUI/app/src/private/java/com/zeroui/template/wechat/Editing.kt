@@ -624,6 +624,11 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
         }
     }
 
+    private fun dropDraft(account: String) {
+        val dir = File(ws.dir(account), "editing")
+        listOf("draft.db", "draft.db-journal", "draft.db-wal", "draft.db-shm").forEach { File(dir, it).delete() }
+    }
+
     /** Installs the edited database into the live WeChat directory and refreshes the local snapshot. */
     fun install(
         account: String,
@@ -660,6 +665,9 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
             }
             File(pkg.directory, "manifest.json").writeText(manifest.toString() + "\n")
         }
+        // The live database now carries these edits. Drop the draft at once, so a failed refresh cannot
+        // leave pending operations that would be written a second time.
+        dropDraft(account)
         var refreshed = false
         try {
             progress("REFRESHING", 0, 1)
@@ -670,11 +678,6 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
             val result = runBlocking { hub.service.prepare(account, force = true, cancelled = cancelled) }
             check(result is PrepareResult.Ready) { "本地解密刷新失败" }
             refreshed = true
-            // The draft was written back; drop it so the editor restarts from the refreshed baseline.
-            File(ws.dir(account), "editing/draft.db").delete()
-            File(ws.dir(account), "editing/draft.db-journal").delete()
-            File(ws.dir(account), "editing/draft.db-wal").delete()
-            File(ws.dir(account), "editing/draft.db-shm").delete()
         } catch (e: Exception) {
             if (cancelled() || e is java.util.concurrent.CancellationException) throw e
             // The live database is installed and verified; the local snapshot can be refreshed by re-reading the account.
@@ -716,18 +719,50 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
 
     /** Standalone root installer shipped in the folder next to the edited database, as in the reference build. */
     private fun offlineInstallScript(dir: String, sha: String): String {
-        val sb = StringBuilder()
-        sb.append("#!/system/bin/sh\n# WeDeep: install the edited WeChat database.\n# Run as root on the device: sh install.sh\nset -e\nPKG=com.tencent.mm\n")
-        sb.append("DIR=").append(q(dir)).append('\n')
-        sb.append("EXPECTED=").append(q(sha)).append('\n')
-        sb.append("NEW=\"${'$'}(dirname \"${'$'}0\")/EnMicroMsg.db\"\n")
-        sb.append("AM=am\n\necho \"stopping ${'$'}PKG\"\n${'$'}AM force-stop ${'$'}PKG || true\nsleep 2\n\n")
-        sb.append("echo \"checking\"\n[ -f \"${'$'}NEW\" ]\n[ \"${'$'}(sha256sum \"${'$'}NEW\" | cut -d' ' -f1)\" = \"${'$'}EXPECTED\" ]\n\n")
-        sb.append("echo \"backing up\"\nif [ -f \"${'$'}DIR/EnMicroMsg.db\" ]; then\n  cp -af \"${'$'}DIR/EnMicroMsg.db\" \"${'$'}DIR/EnMicroMsg.db.wedeep-backup\"\nfi\n\n")
-        sb.append("echo \"installing\"\ncat \"${'$'}NEW\" > \"${'$'}DIR/EnMicroMsg.db\"\nrm -f \"${'$'}DIR/EnMicroMsg.db-wal\" \"${'$'}DIR/EnMicroMsg.db-shm\" \"${'$'}DIR/EnMicroMsg.db-journal\"\n\n")
-        sb.append("echo \"labels\"\nchown ${'$'}(stat -c %u:%g \"${'$'}DIR\") \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\nchmod 600 \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\nrestorecon \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\n\n")
-        sb.append("echo \"media files\"\nMEDIA=\"${'$'}(dirname \"${'$'}0\")/media\"\nif [ -d \"${'$'}MEDIA\" ]; then\n  OWNER=${'$'}(stat -c %u:%g \"${'$'}DIR\")\n  for TOP in \"${'$'}MEDIA\"/*; do\n    [ -d \"${'$'}TOP\" ] || continue\n    NAME=${'$'}(basename \"${'$'}TOP\")\n    mkdir -p \"${'$'}DIR/${'$'}NAME\"\n    cp -rf \"${'$'}TOP/.\" \"${'$'}DIR/${'$'}NAME/\"\n    chown -R \"${'$'}OWNER\" \"${'$'}DIR/${'$'}NAME\" 2>/dev/null || true\n    restorecon -R \"${'$'}DIR/${'$'}NAME\" 2>/dev/null || true\n  done\nfi\n\n")
-        sb.append("[ \"${'$'}(sha256sum \"${'$'}DIR/EnMicroMsg.db\" | cut -d' ' -f1)\" = \"${'$'}EXPECTED\" ]\n\necho done\n")
-        return sb.toString()
+        val body = """
+PKG=com.tencent.mm
+NEW="§(dirname "§0")/EnMicroMsg.db"
+echo "stopping §PKG"
+am force-stop §PKG || true
+sleep 2
+echo "checking"
+[ -f "§NEW" ]
+[ "§(sha256sum "§NEW" | cut -d' ' -f1)" = "§EXPECTED" ]
+echo "backing up"
+for F in "" -wal -shm; do
+  if [ -f "§DIR/EnMicroMsg.db${'$'}F" ]; then cp -af "§DIR/EnMicroMsg.db${'$'}F" "§DIR/EnMicroMsg.db${'$'}F.wedeep-backup"; fi
+done
+rollback() {
+  echo "rolling back"
+  for F in "" -wal -shm; do
+    if [ -f "§DIR/EnMicroMsg.db${'$'}F.wedeep-backup" ]; then cp -af "§DIR/EnMicroMsg.db${'$'}F.wedeep-backup" "§DIR/EnMicroMsg.db${'$'}F"; else rm -f "§DIR/EnMicroMsg.db${'$'}F"; fi
+  done
+}
+trap 'RC=§?; if [ "§RC" -ne 0 ]; then rollback; echo "failed, backup restored"; fi' EXIT
+echo "installing"
+cat "§NEW" > "§DIR/EnMicroMsg.db"
+rm -f "§DIR/EnMicroMsg.db-wal" "§DIR/EnMicroMsg.db-shm" "§DIR/EnMicroMsg.db-journal"
+echo "labels"
+chown §(stat -c %u:%g "§DIR") "§DIR/EnMicroMsg.db" 2>/dev/null || true
+chmod 600 "§DIR/EnMicroMsg.db" 2>/dev/null || true
+restorecon "§DIR/EnMicroMsg.db" 2>/dev/null || true
+echo "media files"
+MEDIA="§(dirname "§0")/media"
+if [ -d "§MEDIA" ]; then
+  OWNER=§(stat -c %u:%g "§DIR")
+  for TOP in "§MEDIA"/*; do
+    [ -d "§TOP" ] || continue
+    NAME=§(basename "§TOP")
+    mkdir -p "§DIR/§NAME"
+    cp -rf "§TOP/." "§DIR/§NAME/"
+    chown -R "§OWNER" "§DIR/§NAME" 2>/dev/null || true
+    restorecon -R "§DIR/§NAME" 2>/dev/null || true
+  done
+fi
+[ "§(sha256sum "§DIR/EnMicroMsg.db" | cut -d' ' -f1)" = "§EXPECTED" ]
+echo done
+""".replace("§", "\$")
+        return "#!/system/bin/sh\n# WeDeep: install the edited WeChat database.\n# Run as root on the device: sh install.sh\n" +
+            "set -e\nDIR=" + q(dir) + "\nEXPECTED=" + q(sha) + "\n" + body
     }
 }
