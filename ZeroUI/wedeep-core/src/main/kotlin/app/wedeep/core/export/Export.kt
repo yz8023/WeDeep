@@ -101,6 +101,15 @@ object ExportWriter {
     private fun fmt(pattern: String, ms: Long): String =
         SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(ms))
 
+    /** Plain text: one line per message, "time sender: text", with the media path when one was saved. */
+    fun txtMessage(out: Appendable, m: ExportMessage) {
+        out.append(fmt("yyyy-MM-dd HH:mm:ss", m.createTime)).append(' ')
+        out.append(if (m.isSend) "我" else m.sender.ifBlank { "对方" }).append(": ")
+        out.append(m.text.replace('\n', ' ').replace('\r', ' '))
+        m.mediaPath?.let { out.append(" [").append(it).append(']') }
+        out.append('\n')
+    }
+
     fun formatDay(ms: Long): String = fmt("yyyy-MM-dd", ms)
     fun formatTime(ms: Long): String = fmt("HH:mm:ss", ms)
 
@@ -111,3 +120,4 @@ object ExportWriter {
         ".bubble{max-width:80%;padding:8px 10px;border-radius:8px;background:#fff;word-break:break-word}" +
         ".me .bubble{background:#95ec69}.bubble img{max-width:100%;border-radius:4px}"
 }
+

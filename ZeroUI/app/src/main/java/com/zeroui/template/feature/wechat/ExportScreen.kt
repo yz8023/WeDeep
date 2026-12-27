@@ -4,7 +4,19 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.sp
+import com.zeroui.kit.components.Badge
+import com.zeroui.kit.components.Text
+import com.zeroui.kit.components.TextField
+import com.zeroui.kit.theme.ZeroTheme
+import com.zeroui.template.wechat.ChatCategory
+import com.zeroui.template.wechat.ExportFilter
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,7 +68,7 @@ class ExportViewModel(private val hub: WeChatHub, private val talker: String) : 
     val ui: StateFlow<ExportState> = state.asStateFlow()
     private var job: Job? = null
 
-    fun start(tree: Uri, format: ExportFormat, withMedia: Boolean, incremental: Boolean) {
+    fun start(tree: Uri, format: ExportFormat, withMedia: Boolean, incremental: Boolean, filter: ExportFilter = ExportFilter()) {
         val hash = hub.current.value ?: return
         if (state.value is ExportState.Running) return
         state.value = ExportState.Running(null)
@@ -73,6 +85,7 @@ class ExportViewModel(private val hub: WeChatHub, private val talker: String) : 
                         format = format,
                         withMedia = withMedia,
                         incremental = incremental,
+                        filter = filter,
                         cancelled = { !isActive },
                         onProgress = { p -> state.value = ExportState.Running(p) },
                     )
@@ -101,10 +114,21 @@ fun ExportScreen(talker: String, onBack: () -> Unit) {
     var format by rememberSaveable { mutableIntStateOf(2) }
     var withMedia by rememberSaveable { mutableStateOf(true) }
     var incremental by rememberSaveable { mutableStateOf(false) }
+    var categories by remember { mutableStateOf<Set<ChatCategory>>(emptySet()) }
+    var rangeIndex by remember { mutableIntStateOf(0) }
+    var keyword by remember { mutableStateOf("") }
+    fun currentFilter(): ExportFilter {
+        val days = listOf(null, 7L, 30L, 365L)[rangeIndex]
+        return ExportFilter(
+            categories = categories,
+            startMs = days?.let { System.currentTimeMillis() - it * 86_400_000L },
+            keyword = keyword,
+        )
+    }
     val formats = ExportFormat.entries
     val running = ui is ExportState.Running
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) vm.start(uri, formats[format], withMedia, incremental)
+        if (uri != null) vm.start(uri, formats[format], withMedia, incremental, currentFilter())
     }
     val itemModifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
 
@@ -119,8 +143,47 @@ fun ExportScreen(talker: String, onBack: () -> Unit) {
             item {
                 ListCard(itemModifier) {
                     DropdownPreference(
+                        title = "时间范围",
+                        items = listOf("全部", "最近 7 天", "最近 30 天", "最近一年"),
+                        selectedIndex = rangeIndex,
+                        onSelectedIndexChange = { rangeIndex = it },
+                        enabled = !running,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        ChatCategory.entries.forEach { c ->
+                            Badge(
+                                text = c.label,
+                                accent = c in categories,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(end = 6.dp).clickable(enabled = !running) {
+                                    categories = if (c in categories) categories - c else categories + c
+                                },
+                            )
+                        }
+                    }
+                    TextField(
+                        value = keyword,
+                        onValueChange = { keyword = it },
+                        label = "关键词（可留空）",
+                        singleLine = true,
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        "类型与关键词为多选/组合条件。增量导出会记录已扫描的位置，被筛选排除的消息不会在之后的增量中补出。",
+                        fontSize = 12.sp,
+                        color = ZeroTheme.colors.contentMuted,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            item {
+                ListCard(itemModifier) {
+                    DropdownPreference(
                         title = stringResource(R.string.wd_export_format),
-                        items = listOf("JSON", "HTML", "JSON + HTML"),
+                        items = listOf("JSON", "HTML", "JSON + HTML", "TXT", "Excel (XLSX)"),
                         selectedIndex = format,
                         onSelectedIndexChange = { format = it },
                         enabled = !running,

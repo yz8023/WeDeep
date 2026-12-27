@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import app.wedeep.core.export.ExportMessage
 import app.wedeep.core.export.ExportWriter
+import app.wedeep.core.export.XlsxStreamWriter
 import app.wedeep.core.model.Kind
 import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
@@ -13,7 +14,7 @@ import java.util.Date
 import java.util.Locale
 
 /** Output formats of an export. */
-enum class ExportFormat { Json, Html, Both }
+enum class ExportFormat { Json, Html, Both, Txt, Xlsx }
 
 /** Progress of an export run. */
 data class ExportProgress(val session: Int, val sessions: Int, val title: String, val messages: Long)
@@ -45,6 +46,7 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
         format: ExportFormat,
         withMedia: Boolean,
         incremental: Boolean,
+        filter: ExportFilter = ExportFilter(),
         cancelled: () -> Boolean,
         onProgress: (ExportProgress) -> Unit,
     ): ExportSummary {
@@ -66,8 +68,13 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
             if (pending == null || pending.msgId <= after) return@forEachIndexed
 
             val base = safe(s.talker)
-            val json = if (format != ExportFormat.Html) OutputStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.json", "application/json"))!!, Charsets.UTF_8).buffered() else null
-            val html = if (format != ExportFormat.Json) OutputStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.html", "text/html"))!!, Charsets.UTF_8).buffered() else null
+            val wantJson = format == ExportFormat.Json || format == ExportFormat.Both
+            val wantHtml = format == ExportFormat.Html || format == ExportFormat.Both
+            val json = if (wantJson) OutputStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.json", "application/json"))!!, Charsets.UTF_8).buffered() else null
+            val html = if (wantHtml) OutputStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.html", "text/html"))!!, Charsets.UTF_8).buffered() else null
+            val txt = if (format == ExportFormat.Txt) OutputStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.txt", "text/plain"))!!, Charsets.UTF_8).buffered() else null
+            val xlsx = if (format == ExportFormat.Xlsx) XlsxStreamWriter(cr.openOutputStream(child(sessionsDir, "$base.xlsx", XLSX_MIME))!!) else null
+            xlsx?.row(listOf("时间", "方向", "发送人", "类型", "内容", "媒体文件"))
             var first = true
             var day: String? = null
             var count = 0L
@@ -77,6 +84,9 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
                 html?.let { ExportWriter.htmlHeader(it, s.title) }
                 db.forEachMessage(s.talker, after) { m ->
                     if (cancelled()) return@forEachMessage
+                    // The cursor moves past filtered messages too, so they are treated as scanned.
+                    lastId = m.msgId
+                    if (!filter.matches(m)) return@forEachMessage
                     var mediaPath: String? = null
                     if (mediaDir != null && m.content.kind in setOf(Kind.Image, Kind.Voice, Kind.Video)) {
                         val file = when (m.content.kind) {
@@ -98,9 +108,17 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
                     val em = ExportMessage(m.msgId, m.svrId, m.type, m.isSend, m.time, m.senderName, m.content.kind, m.content.text, mediaPath)
                     json?.let { ExportWriter.jsonMessage(it, em, first) }
                     html?.let { day = ExportWriter.htmlMessage(it, em, day) }
+                    txt?.let { ExportWriter.txtMessage(it, em) }
+                    xlsx?.row(listOf(
+                        ExportWriter.formatDay(em.createTime) + " " + ExportWriter.formatTime(em.createTime),
+                        if (em.isSend) "我" else "对方",
+                        em.sender,
+                        em.kind.name,
+                        em.text,
+                        em.mediaPath.orEmpty(),
+                    ))
                     first = false
                     count++
-                    lastId = m.msgId
                     if (count % 200 == 0L) onProgress(ExportProgress(index + 1, talkers.size, s.title, total + count))
                 }
                 json?.let { ExportWriter.jsonFooter(it) }
@@ -108,6 +126,8 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
             } finally {
                 json?.close()
                 html?.close()
+                txt?.close()
+                xlsx?.close()
             }
             total += count
             exportedSessions++
@@ -124,4 +144,8 @@ class Exporter(private val context: Context, private val resolver: MediaResolver
     }
 
     private fun ws(hash: String): String = hash.take(8)
+
+    private companion object {
+        const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }
 }
