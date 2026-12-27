@@ -54,8 +54,8 @@ private const val SearchLimit = 500
 
 data class ConversationSearchUi(
     val keyword: String = "",
-    /** Single selected type; null means every type. */
-    val category: ChatCategory? = null,
+    /** Selected types; empty means every type. */
+    val categories: Set<ChatCategory> = emptySet(),
     val searching: Boolean = false,
     val searched: Boolean = false,
     val hits: List<ChatMessage> = emptyList(),
@@ -85,17 +85,21 @@ class ConversationSearchViewModel(private val hub: WeChatHub, private val talker
 
     fun setKeyword(value: String) = state.update { it.copy(keyword = value) }
 
-    /** Tapping a type searches at once; tapping the selected type again clears it. */
-    fun pick(category: ChatCategory?) {
-        state.update { it.copy(category = if (it.category == category) null else category) }
-        search()
+    /** Multi-select: tapping a type only toggles it; the search button runs the query. */
+    fun toggle(category: ChatCategory) {
+        state.update { s ->
+            val next = if (category in s.categories) s.categories - category else s.categories + category
+            s.copy(categories = next)
+        }
     }
+
+    fun clearTypes() = state.update { it.copy(categories = emptySet()) }
 
     fun search() {
         val snapshot = state.value
         if (snapshot.invalidated || accountId == null) return
-        if (snapshot.keyword.isBlank() && snapshot.category == null) {
-            state.update { it.copy(error = "请输入关键词，或点选一种消息类型") }
+        if (snapshot.keyword.isBlank() && snapshot.categories.isEmpty()) {
+            state.update { it.copy(error = "请输入关键词，或选择至少一种消息类型") }
             return
         }
         state.update { it.copy(searching = true, error = "") }
@@ -105,7 +109,7 @@ class ConversationSearchViewModel(private val hub: WeChatHub, private val talker
                     hub.db(accountId)?.searchMessages(
                         talker,
                         snapshot.keyword.trim(),
-                        snapshot.category?.let { setOf(it) }.orEmpty(),
+                        snapshot.categories,
                         SearchLimit,
                     ).orEmpty()
                 }
@@ -154,16 +158,16 @@ fun ConversationSearchScreen(talker: String, onBack: () -> Unit, onNavigate: (Ap
                 ) {
                     Badge(
                         text = "全部",
-                        accent = ui.category == null,
+                        accent = ui.categories.isEmpty(),
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(end = 6.dp).clickable(enabled = !ui.invalidated && !ui.searching) { vm.pick(null) },
+                        modifier = Modifier.padding(end = 6.dp).clickable(enabled = !ui.invalidated && !ui.searching) { vm.clearTypes() },
                     )
                     ChatCategory.entries.forEach { category ->
                         Badge(
                             text = category.label,
-                            accent = ui.category == category,
+                            accent = category in ui.categories,
                             fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 6.dp).clickable(enabled = !ui.invalidated && !ui.searching) { vm.pick(category) },
+                            modifier = Modifier.padding(end = 6.dp).clickable(enabled = !ui.invalidated && !ui.searching) { vm.toggle(category) },
                         )
                     }
                 }
