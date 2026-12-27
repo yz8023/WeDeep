@@ -89,6 +89,10 @@ import com.zeroui.template.R
 import com.zeroui.template.core.appViewModel
 import com.zeroui.template.navigation.AppRoute
 import com.zeroui.template.wechat.ChatMessage
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import top.yukonga.miuix.kmp.icon.extended.Search
+import top.yukonga.miuix.kmp.icon.extended.Contacts
 import com.zeroui.template.wechat.GroupMember
 import com.zeroui.template.wechat.groupMembers
 import com.zeroui.template.wechat.WeChatHub
@@ -302,7 +306,7 @@ internal fun copyText(context: Context, text: String) {
 }
 
 @Composable
-fun ChatScreen(talker: String, focus: Long, sender: String? = null, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+fun ChatScreen(talker: String, focus: Long, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit, sender: String? = null) {
     val hub = LocalHub.current
     val accountAtEntry = remember { hub.current.value }
     val vm = appViewModel(key = "chat-$accountAtEntry-$talker-$focus-$sender") { ChatViewModel(wechat, talker, focus, sender) }

@@ -417,6 +417,18 @@ class ChatDb(plain: File) : Closeable {
         query("SELECT COUNT(*) FROM message WHERE talker = ?", arrayOf(talker)) { if (it.moveToFirst()) it.getLong(0) else 0L }
 
 
+    /** True when the schema has the columns the reader needs. */
+    fun isCompatible(): Boolean = "message" in tables && listOf("msgId", "type", "createTime", "talker", "content").all { it in messageColumns }
+
+    override fun close() = lock.write {
+        if (!closed) {
+            closed = true
+            db.close()
+        }
+    }
+}
+
+
 /** Content categories offered by the chat search, mirroring WeChat's filter chips. */
 enum class ChatCategory(val label: String) {
     Link("链接"), Image("图片"), Voice("语音"), Video("视频"), File("文件"),
@@ -515,16 +527,5 @@ fun ChatDb.groupMembers(talker: String): List<GroupMember> {
             nickname = pair?.first.orEmpty(),
             remark = pair?.second.orEmpty(),
         )
-    }
-}
-
-    /** True when the schema has the columns the reader needs. */
-    fun isCompatible(): Boolean = "message" in tables && listOf("msgId", "type", "createTime", "talker", "content").all { it in messageColumns }
-
-    override fun close() = lock.write {
-        if (!closed) {
-            closed = true
-            db.close()
-        }
     }
 }
