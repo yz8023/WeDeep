@@ -24,7 +24,7 @@ class ContactExportTest {
             when(format) {
                 ContactFormat.JSON -> assertTrue(out.toString("UTF-8").contains("\\u0001"))
                 ContactFormat.TXT -> assertTrue(out.toString("UTF-8").startsWith("real_name_suffix\tadded_at"))
-                ContactFormat.CSV -> assertTrue(out.toString("UTF-8").lines().first().startsWith("wxid / chatroom,"))
+                ContactFormat.CSV -> assertTrue(out.toString("UTF-8").lines().first().startsWith("实名尾字,添加时间"))
                 ContactFormat.HTML -> assertTrue(out.toString("UTF-8").contains("<table>"))
                 ContactFormat.XML -> {
                     val doc=DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(out.toByteArray().inputStream())
