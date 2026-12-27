@@ -355,8 +355,9 @@ class ChatEditorRepository(private val hub: WeChatHub) {
 
     /**
      * Finds messages whose time is implausible or still carries an unrestored edit.
-     * The suggested value is the original time recorded by an earlier edit, or the
-     * previous message's time when a future timestamp has no recorded original.
+     * Messages are ordered by msgId (write order), so the suggested value is placed on the
+     * real timeline: between the nearest normal message before it and the nearest normal one
+     * after it in the same conversation. Anomalous neighbours are skipped.
      */
     @Synchronized fun detectTimeIssues(account: String, scope: EditScope, cancelled: () -> Boolean = { false }): List<TimeIssue> {
         val now = System.currentTimeMillis()
@@ -366,27 +367,48 @@ class ChatEditorRepository(private val hub: WeChatHub) {
             db.rawQuery("SELECT msgId, beforeTime FROM __wd_changes WHERE reverted=0 ORDER BY rowid", null).use { c ->
                 while (c.moveToNext()) originals.putIfAbsent(c.getLong(0), c.getLong(1))
             }
+            // Pass 1: which conversations are touched by the scope.
+            val talkers = LinkedHashSet<String>()
+            queryScope(db, scope) { c -> talkers += c.getString(c.getColumnIndexOrThrow("talker")) }
             val issues = ArrayList<TimeIssue>()
-            val previous = HashMap<String, Long>()
-            queryScope(db, scope) { c ->
+            for (talker in talkers.sorted()) {
                 guard(account, cancelled)
-                val id = c.getLong(c.getColumnIndexOrThrow("msgId"))
-                val talker = c.getString(c.getColumnIndexOrThrow("talker"))
-                val current = c.getLong(c.getColumnIndexOrThrow("createTime"))
-                val original = originals[id]
-                val year = Calendar.getInstance().apply { timeInMillis = current }.get(Calendar.YEAR)
-                val reason = when {
-                    original != null && original != current -> "曾被修改，原记录时间为 ${formatTime(original, zone)}"
-                    current > now + 86_400_000L -> "时间晚于当前时间"
-                    year < 2009 -> "时间早于微信上线年份"
-                    else -> null
+                // Pass 2: the whole conversation in write order, so neighbours are real neighbours.
+                data class Row(val id: Long, val time: Long, val reason: String?)
+                val rows = ArrayList<Row>()
+                db.rawQuery("SELECT msgId, createTime FROM message WHERE talker=? ORDER BY msgId", arrayOf(talker)).use { c ->
+                    while (c.moveToNext()) {
+                        guard(account, cancelled)
+                        val id = c.getLong(0)
+                        val current = c.getLong(1)
+                        val original = originals[id]
+                        val year = Calendar.getInstance().apply { timeInMillis = current }.get(Calendar.YEAR)
+                        val reason = when {
+                            original != null && original != current -> "曾被修改，原记录时间为 ${formatTime(original, zone)}"
+                            current > now + 86_400_000L -> "时间晚于当前时间"
+                            year < 2009 -> "时间早于微信上线年份"
+                            else -> null
+                        }
+                        rows += Row(id, current, reason)
+                    }
                 }
-                if (reason != null) {
-                    issues += TimeIssue(id, talker, current, original ?: previous[talker] ?: now, reason)
+                val scoped = scope.messageIds
+                rows.forEachIndexed { index, row ->
+                    if (row.reason == null) return@forEachIndexed
+                    if (scoped != null && row.id !in scoped) return@forEachIndexed
+                    val prev = rows.subList(0, index).lastOrNull { it.reason == null }?.time
+                    val next = rows.subList(index + 1, rows.size).firstOrNull { it.reason == null }?.time
+                    var suggested = when {
+                        originals[row.id] != null && originals[row.id] != row.time -> originals[row.id]!!
+                        prev != null -> prev + 1000
+                        next != null -> next - 1000
+                        else -> now
+                    }
+                    if (next != null && suggested > next) suggested = next - 1000
+                    issues += TimeIssue(row.id, talker, row.time, suggested, row.reason)
                 }
-                previous[talker] = current
             }
-            issues.sortedWith(compareBy({ it.talker }, { it.current }))
+            issues.sortedWith(compareBy({ it.talker }, { it.msgId }))
         }
     }
 

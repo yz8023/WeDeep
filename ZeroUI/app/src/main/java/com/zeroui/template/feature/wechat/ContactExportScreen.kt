@@ -38,7 +38,10 @@ class ContactExportViewModel(private val hub: WeChatHub, private val accountId: 
             val rows = withContext(Dispatchers.IO) {
                 val meta = hub.workspace.readMeta(accountId)
                 hub.db(accountId)?.contacts(meta?.selfUser)?.filter { it.isGroup == groups }?.map { contact ->
-                    ContactRecord(contact.username, contact.nickname, contact.remark, contact.alias, contact.isGroup)
+                    ContactRecord(
+                        contact.username, contact.nickname, contact.remark, contact.alias, contact.isGroup,
+                        gender = contact.gender, region = contact.region, signature = contact.signature,
+                    )
                 }.orEmpty()
             }
             state.update { it.copy(loading = false, rows = if (it.invalidated) emptyList() else rows) }
@@ -73,8 +76,9 @@ class ContactExportViewModel(private val hub: WeChatHub, private val accountId: 
             withContext(Dispatchers.IO) {
                 val temp = File(hub.workspace.base, "export-staging/${UUID.randomUUID()}.${format.extension}").apply { parentFile.mkdirs() }
                 try {
+                    val enriched = enrich(selected, fields, format)
                     val summary = temp.outputStream().buffered().use { out ->
-                        ContactExport.write(selected, format, ContactExportOptions(fields.toList(), header), out,
+                        ContactExport.write(enriched, format, ContactExportOptions(fields.toList(), header), out,
                             cancelled = { cancellation || hub.current.value != accountId }, progress = { done, total -> state.update { it.copy(done = done, total = total) } })
                     }
                     if (cancellation || hub.current.value != accountId) throw CancellationException("cancelled")
@@ -95,6 +99,32 @@ class ContactExportViewModel(private val hub: WeChatHub, private val accountId: 
                     state.update { it.copy(running = false, message = detail) }
                 } finally { temp.delete() }
             }
+        }
+    }
+    /** Adds avatars and group members only for the fields that were selected; XLSX cells stay under the 32767-unit limit. */
+    private fun enrich(rows: List<ContactRecord>, fields: List<ContactField>, format: ContactFormat): List<ContactRecord> {
+        val wantAvatar = ContactField.AVATAR in fields
+        val wantMembers = ContactField.MEMBERS in fields || ContactField.MEMBER_COUNT in fields
+        if (!wantAvatar && !wantMembers) return rows
+        val db = hub.db(accountId)
+        return rows.map { row ->
+            var out = row
+            if (wantAvatar) {
+                val file = hub.media.avatar(accountId, row.id)
+                if (file != null && file.isFile && file.length() > 0) {
+                    val mime = if (file.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+                    val uri = "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(file.readBytes())
+                    if (format != ContactFormat.XLSX || uri.length <= 30_000) out = out.copy(avatar = uri)
+                }
+            }
+            if (wantMembers && row.isGroup && db != null) {
+                val members = db.groupMembers(row.id)
+                out = out.copy(
+                    memberCount = members.size.toString(),
+                    members = members.joinToString("；") { m -> "${m.name}(${m.username})" },
+                )
+            }
+            out
         }
     }
     fun cancel() { cancellation = true }
@@ -143,6 +173,11 @@ class ContactExportViewModel(private val hub: WeChatHub, private val accountId: 
                 }
             }
             item { SectionTitle("字段选择与顺序") }
+            item { Row(itemModifier) {
+                TextButton(text = "基础字段", enabled = !ui.running, onClick = { fields = listOf(ContactField.ID, ContactField.NICKNAME, ContactField.REMARK, ContactField.WECHAT_ID) })
+                TextButton(text = "完整资料", enabled = !ui.running, onClick = { fields = listOf(ContactField.ID, ContactField.NICKNAME, ContactField.REMARK, ContactField.WECHAT_ID, ContactField.KIND, ContactField.GENDER, ContactField.REGION, ContactField.SIGNATURE) + if (groups) listOf(ContactField.MEMBER_COUNT, ContactField.MEMBERS) else emptyList() })
+                TextButton(text = "含头像", enabled = !ui.running, onClick = { fields = listOf(ContactField.AVATAR, ContactField.ID, ContactField.NICKNAME, ContactField.REMARK, ContactField.WECHAT_ID, ContactField.KIND, ContactField.GENDER, ContactField.REGION, ContactField.SIGNATURE) + if (groups) listOf(ContactField.MEMBER_COUNT, ContactField.MEMBERS) else emptyList() })
+            } }
             items(ContactField.entries, key = { "field-${it.name}" }) { field ->
                 Row(itemModifier.fillMaxWidth()) {
                     Checkbox(state = androidx.compose.ui.state.ToggleableState(field in fields), onClick = { fields = if (field !in fields) fields + field else fields - field }, enabled = !ui.running)

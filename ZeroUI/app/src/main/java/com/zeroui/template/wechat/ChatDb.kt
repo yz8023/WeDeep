@@ -54,7 +54,19 @@ data class Contact(
     val isGroup: Boolean,
     val members: Int = 0,
     val strangerMark: Boolean = false,
+    val gender: String = "",
+    val region: String = "",
+    val signature: String = "",
 )
+
+/** Profile fields of an rcontact row; a missing column yields an empty value. */
+private fun profileSelect(cols: Set<String>): String {
+    fun text(name: String) = if (name in cols) name else "''"
+    return ", ${text("sex")} AS sex, ${text("province")} AS province, ${text("city")} AS city, ${text("signature")} AS signature"
+}
+
+private fun genderLabel(sex: Long): String = when (sex) { 1L -> "男"; 2L -> "女"; else -> "" }
+private fun regionLabel(province: String, city: String): String = listOf(province, city).filter { it.isNotBlank() }.joinToString(" ")
 
 /** Ticket WeChat stores for a profile seen as a stranger, such as `v3_xxx@stranger`. */
 private val StrangerTicket = Regex("""[A-Za-z0-9_\-]{8,}@stranger""")
@@ -142,7 +154,8 @@ class ChatDb(plain: File) : Closeable {
         fun number(name: String) = if (name in cols) name else "0"
         val sql = "SELECT username, ${text("alias")} AS alias, ${text("conRemark")} AS conRemark, ${text("nickname")} AS nickname, " +
             "${number("type")} AS type, ${number("verifyFlag")} AS verifyFlag, ${number("deleteFlag")} AS deleteFlag, " +
-            "${text("encryptUsername")} AS encryptUsername, ${if ("lvbuff" in cols) "lvbuff" else "NULL"} AS lvbuff FROM rcontact"
+            "${text("encryptUsername")} AS encryptUsername, ${if ("lvbuff" in cols) "lvbuff" else "NULL"} AS lvbuff" +
+            "${profileSelect(cols)} FROM rcontact"
         val counts = memberCounts()
         return query(sql, null) { c ->
             buildList {
@@ -167,6 +180,9 @@ class ChatDb(plain: File) : Closeable {
                             isGroup = group,
                             members = counts[username] ?: 0,
                             strangerMark = !group && hasStrangerTicket(c.str("encryptUsername"), blob),
+                            gender = genderLabel(c.lng("sex")),
+                            region = regionLabel(c.str("province"), c.str("city")),
+                            signature = c.str("signature"),
                         ),
                     )
                 }
@@ -464,7 +480,15 @@ private fun escapeLike(text: String): String =
     text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 /** A member of a group chat, resolved through the address book when possible. */
-data class GroupMember(val username: String, val name: String, val nickname: String, val remark: String)
+data class GroupMember(
+    val username: String,
+    val name: String,
+    val nickname: String,
+    val remark: String,
+    val gender: String = "",
+    val region: String = "",
+    val signature: String = "",
+)
 
 /**
  * Keyword plus category search of one conversation.
@@ -513,19 +537,26 @@ fun ChatDb.groupMembers(talker: String): List<GroupMember> {
     val list = query("SELECT memberlist FROM chatroom WHERE $key=?", arrayOf(talker)) { c ->
         if (c.moveToFirst()) c.getString(0).orEmpty() else ""
     }
-    val nicknames = HashMap<String, Pair<String, String>>()
+    val profiles = HashMap<String, GroupMember>()
     if ("rcontact" in tables) {
-        query("SELECT username, nickname, conRemark FROM rcontact", null) { c ->
-            while (c.moveToNext()) nicknames[c.getString(0)] = c.getString(1).orEmpty() to c.getString(2).orEmpty()
+        val rc = columns("rcontact")
+        query("SELECT username, nickname, conRemark${profileSelect(rc)} FROM rcontact", null) { c ->
+            while (c.moveToNext()) {
+                val nickname = c.getString(1).orEmpty()
+                val remark = c.getString(2).orEmpty()
+                profiles[c.getString(0)] = GroupMember(
+                    username = c.getString(0),
+                    name = DisplayNames.preferred(remark, nickname, c.getString(0)),
+                    nickname = nickname,
+                    remark = remark,
+                    gender = genderLabel(c.getLong(3)),
+                    region = regionLabel(c.getString(4).orEmpty(), c.getString(5).orEmpty()),
+                    signature = c.getString(6).orEmpty(),
+                )
+            }
         }
     }
     return list.split(';').map { it.trim() }.filter { it.isNotBlank() }.map { username ->
-        val pair = nicknames[username]
-        GroupMember(
-            username = username,
-            name = DisplayNames.preferred(pair?.second.orEmpty(), pair?.first.orEmpty(), username),
-            nickname = pair?.first.orEmpty(),
-            remark = pair?.second.orEmpty(),
-        )
+        profiles[username] ?: GroupMember(username, username, "", "")
     }
 }

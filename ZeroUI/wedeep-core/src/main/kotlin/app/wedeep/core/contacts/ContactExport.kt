@@ -10,7 +10,12 @@ import java.util.zip.ZipOutputStream
 
 /** Source values only: no display-name substitution, inferred date, or inferred real name. */
 data class ContactRecord(val id: String, val nickname: String = "", val remark: String = "", val wechatId: String = "",
-                         val isGroup: Boolean = false, val addedAt: String = "", val realNameSuffix: String = "") {
+                         val isGroup: Boolean = false, val addedAt: String = "", val realNameSuffix: String = "",
+                         val gender: String = "", val region: String = "", val signature: String = "",
+                         /** Group only: member count and "昵称(wxid)" entries joined by "；". */
+                         val memberCount: String = "", val members: String = "",
+                         /** Avatar as a data: URI, filled only when the avatar field is selected. */
+                         val avatar: String = "") {
     fun value(field: ContactField): String = when (field) {
         ContactField.ID -> id
         ContactField.NICKNAME -> nickname
@@ -18,14 +23,24 @@ data class ContactRecord(val id: String, val nickname: String = "", val remark: 
         ContactField.WECHAT_ID -> wechatId
         ContactField.ADDED_AT -> addedAt
         ContactField.REAL_NAME_SUFFIX -> realNameSuffix
+        ContactField.KIND -> if (isGroup) "群聊" else "联系人"
+        ContactField.GENDER -> gender
+        ContactField.REGION -> region
+        ContactField.SIGNATURE -> signature
+        ContactField.MEMBER_COUNT -> memberCount
+        ContactField.MEMBERS -> members
+        ContactField.AVATAR -> avatar
     }
 }
 enum class ContactField(val key: String, val label: String) {
     ID("id", "wxid / chatroom"), NICKNAME("nickname", "昵称"), REMARK("remark", "备注"),
-    WECHAT_ID("wechat_id", "微信号"), ADDED_AT("added_at", "添加时间"), REAL_NAME_SUFFIX("real_name_suffix", "实名尾字")
+    WECHAT_ID("wechat_id", "微信号"), KIND("kind", "类型"), GENDER("gender", "性别"), REGION("region", "地区"),
+    SIGNATURE("signature", "个性签名"), MEMBER_COUNT("member_count", "群人数"), MEMBERS("members", "群成员"),
+    AVATAR("avatar", "头像"), ADDED_AT("added_at", "添加时间"), REAL_NAME_SUFFIX("real_name_suffix", "实名尾字")
 }
 enum class ContactFormat(val extension: String, val mime: String) {
     TXT("txt", "text/plain"), JSON("json", "application/json"), XML("xml", "application/xml"),
+    CSV("csv", "text/csv"), HTML("html", "text/html"),
     XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 }
 data class ContactExportOptions(val fields: List<ContactField> = listOf(ContactField.ID), val txtHeader: Boolean = false) {
@@ -79,6 +94,31 @@ object ContactExport {
                     }
                     writer.append("</contacts>\n")
                 }
+                ContactFormat.CSV -> {
+                    writer.append(options.fields.joinToString(",") { csv(it.label) }).append("\r\n")
+                    rows.forEachIndexed { i, row ->
+                        tick(i); writer.append(options.fields.joinToString(",") { csv(row.value(it)) }).append("\r\n")
+                    }
+                }
+                ContactFormat.HTML -> {
+                    writer.append("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>导出</title>")
+                    writer.append("<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:middle}img{width:40px;height:40px;border-radius:6px}</style>")
+                    writer.append("</head><body><table><tr>")
+                    options.fields.forEach { writer.append("<th>").append(xml(it.label)).append("</th>") }
+                    writer.append("</tr>\n")
+                    rows.forEachIndexed { i, row ->
+                        tick(i); writer.append("<tr>")
+                        options.fields.forEach { field ->
+                            val value = row.value(field)
+                            writer.append("<td>")
+                            if (field == ContactField.AVATAR && value.startsWith("data:")) writer.append("<img src=\"").append(value).append("\">")
+                            else writer.append(xml(value))
+                            writer.append("</td>")
+                        }
+                        writer.append("</tr>\n")
+                    }
+                    writer.append("</table></body></html>\n")
+                }
                 else -> Unit
             }
             writer.flush()
@@ -86,6 +126,8 @@ object ContactExport {
         tick(rows.size)
         return ContactExportResult(rows.size, missing)
     }
+    private fun csv(text: String): String =
+        if (text.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + text.replace("\"", "\"\"") + "\"" else text
     private fun txt(text: String): String = text.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
     private fun json(text: String): String = buildString {
         append('"')

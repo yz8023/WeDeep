@@ -82,7 +82,7 @@ class GroupMembersViewModel(private val hub: WeChatHub, private val talker: Stri
         val snapshot = state.value
         if (snapshot.running || accountId == null || hub.current.value != accountId) return
         val rows = snapshot.members.filter { it.username in ids }
-            .map { ContactRecord(id = it.username, nickname = it.nickname, remark = it.remark) }
+            .map { ContactRecord(id = it.username, nickname = it.nickname, remark = it.remark, gender = it.gender, region = it.region, signature = it.signature) }
         if (rows.isEmpty()) {
             state.update { it.copy(message = "请至少选择一名成员") }
             return
@@ -95,7 +95,7 @@ class GroupMembersViewModel(private val hub: WeChatHub, private val talker: Stri
                         ContactExport.write(
                             rows,
                             format,
-                            ContactExportOptions(listOf(ContactField.ID, ContactField.NICKNAME, ContactField.REMARK), txtHeader = true),
+                            ContactExportOptions(listOf(ContactField.ID, ContactField.NICKNAME, ContactField.REMARK, ContactField.GENDER, ContactField.REGION, ContactField.SIGNATURE, ContactField.KIND), txtHeader = true),
                             out,
                         )
                     }

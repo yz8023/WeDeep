@@ -8,6 +8,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
@@ -17,7 +21,7 @@ import app.wedeep.core.model.TimeAdjustment
 import com.zeroui.kit.components.*
 import com.zeroui.kit.theme.ZeroTheme
 import com.zeroui.template.wechat.*
-import java.text.ParsePosition
+import java.util.Calendar
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,7 +44,7 @@ import kotlinx.coroutines.*
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var mode by remember { mutableIntStateOf(if(talker.isBlank()) 2 else 0) }
     var absolute by remember { mutableStateOf(false) }
-    var target by remember { mutableStateOf("") }
+    var absTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var offsets by remember { mutableStateOf(List(6) { 0L }) }
     var draftConflict by remember { mutableStateOf(false) }
     var discardConfirm by remember { mutableStateOf(false) }
@@ -67,13 +71,14 @@ import kotlinx.coroutines.*
         isLenient=false; timeZone=TimeZone.getTimeZone(zone)
     }
     fun time(ms: Long): String = formatter().format(Date(ms))
+    fun stepAbsolute(field: Int, delta: Int) {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone(zone)).apply { timeInMillis = absTime }
+        cal.add(field, delta)
+        absTime = cal.timeInMillis
+    }
     fun adjustment(): TimeAdjustment {
         require(zone in TimeZone.getAvailableIDs()) { "请输入有效 IANA 时区" }
-        if(absolute) {
-            val p=ParsePosition(0); val date=formatter().parse(target,p)
-            require(date != null && p.index == target.length) { "指定时间格式：yyyy-MM-dd HH:mm:ss.SSS" }
-            return TimeAdjustment(absoluteMs=date.time)
-        }
+        if(absolute) return TimeAdjustment(absoluteMs=absTime)
         val v=offsets
         require(v.take(3).all { it in Int.MIN_VALUE..Int.MAX_VALUE }) { "日历偏移超限" }
         return TimeAdjustment(v[0].toInt(),v[1].toInt(),v[2].toInt(),v[3],v[4],v[5])
@@ -98,7 +103,7 @@ import kotlinx.coroutines.*
     }
     LaunchedEffect(current) { if(current != account) { invalidated=true; preview=null; showPreview=false; rows=emptyList(); history=emptyList(); message="账号已切换，请返回后重新进入编辑" } }
     LaunchedEffect(Unit) { run { "副本就绪；浏览页面仍读取原始解密副本，编辑结果先写入 draft.db，再从下方写回微信或生成离线安装包" } }
-    LaunchedEffect(mode,selected,absolute,target,offsets,zone) { preview=null; showPreview=false }
+    LaunchedEffect(mode,selected,absolute,absTime,offsets,zone) { preview=null; showPreview=false }
     DisposableEffect(Unit) { onDispose { cancelFlag.set(true); invalidated=true } }
     if(showPreview && preview != null) {
         val p=preview!!
@@ -154,52 +159,58 @@ import kotlinx.coroutines.*
     }
     ZeroPageFrame(title="聊天时间编辑 · 副本",onBack=onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize(),contentPadding=padding) {
-            item { AccentBanner("固定账号 · ${account?.takeLast(12).orEmpty()}\n" + if(isRootAccount) "编辑副本与原始快照分离；可通过 root 写回微信（先备份、强停、安装并校验，失败自动还原）。" else "编辑副本与原始快照分离；当前账号不是通过 root 读取的，无法直接写入微信，可生成离线安装包。",itemModifier) }
+            item { AccentBanner("账号 · ${account?.takeLast(12).orEmpty()}\n" + if(isRootAccount) "编辑只作用于编辑副本，写回微信前不会改动原库。" else "当前账号不是通过 root 读取的，无法直接写回微信，可生成离线安装包。",itemModifier) }
             if(message.isNotEmpty()) item { AccentBanner(message,itemModifier,danger=invalidated) }
             if(busy) item { ProgressCard("正在处理编辑副本…",null,cancelText="取消",onCancel={ cancelFlag.set(true) }) }
-            item { SectionTitle("异常时间检测") }
-            item { Text("自动找出：曾被编辑但时间未还原、晚于当前 24 小时、早于 2009 年的消息。修复只改编辑副本，可在下方恢复。",itemModifier) }
-            item { TextButton(text="检测异常时间",enabled=active && !busy,onClick={
-                var found: List<ChatEditorRepository.TimeIssue> = emptyList()
-                run(completed={ issues=found; checked=true }) { found=hub.editorRepo.detectTimeIssues(account!!,EditScope(talker.takeIf { it.isNotBlank() }),::cancelled); "检测完成：异常 ${found.size} 条" }
-            },modifier=itemModifier.fillMaxWidth()) }
-            if(checked && issues.isEmpty()) item { Text("未发现异常时间",itemModifier) }
-            if(issues.isNotEmpty()) {
-                item { TextButton(text="一键修复 ${issues.size} 条",variant=ButtonVariant.Primary,enabled=active && !busy,onClick={
+
+            item { SectionTitle("异常时间修复") }
+            item { Text("找出时间明显不对的消息（如晚于当前时间、早于 2009 年，或曾被修改未还原），并把它们放回会话中应在的位置。",itemModifier,fontSize=13.sp,color=ZeroTheme.colors.contentMuted) }
+            item { Row(itemModifier.fillMaxWidth()) {
+                TextButton(text="检测",enabled=active && !busy,onClick={
+                    var found: List<ChatEditorRepository.TimeIssue> = emptyList()
+                    run(completed={ issues=found; checked=true }) { found=hub.editorRepo.detectTimeIssues(account!!,EditScope(talker.takeIf { it.isNotBlank() }),::cancelled); "检测完成：异常 ${found.size} 条" }
+                },modifier=Modifier.weight(1f))
+                if(issues.isNotEmpty()) TextButton(text="修复 ${issues.size} 条",variant=ButtonVariant.Primary,enabled=active && !busy,onClick={
                     val list=issues
                     run(completed={ issues=emptyList() }) { val n=hub.editorRepo.repairTimeIssues(account!!,list,::cancelled); "已修复 $n 条（编辑副本，可在下方恢复）" }
-                },modifier=itemModifier.fillMaxWidth()) }
-                items(issues,key={ "issue-${it.msgId}" }) { issue -> Column(itemModifier) {
-                    Text("#${issue.msgId} · ${issue.reason}",fontSize=13.sp)
-                    Text("当前 ${time(issue.current)} → 建议 ${issue.suggested?.let { time(it) } ?: "无建议"}",fontSize=12.sp,color=ZeroTheme.colors.contentMuted)
-                } }
-            }
+                },modifier=Modifier.weight(1f))
+            } }
+            if(checked && issues.isEmpty()) item { Text("未发现异常时间",itemModifier,fontSize=13.sp) }
+            items(issues,key={ "issue-${it.msgId}" }) { issue -> IssueCard(issue, time = ::time, modifier = itemModifier) }
             if(draftConflict) item { AccentBanner("原始副本已重新读取，草稿与之不一致。可放弃草稿（会清除未写回的时间修改）后重建。",itemModifier,danger=true) }
             if(draftConflict) item { TextButton(text="放弃草稿并重建…",enabled=active && !busy,onClick={ discardConfirm=true },modifier=itemModifier.fillMaxWidth()) }
+
             item { SectionTitle("手动调整时间") }
-            item { DropdownPreference(title="修改范围",items=listOf("当前会话","勾选消息","当前账号全部"),selectedIndex=mode,onSelectedIndexChange={ mode=it },enabled=active && !busy && talker.isNotBlank()) }
-            item { Row(itemModifier) {
-                TextButton(text=if(absolute) "指定时间 ✓" else "指定时间",enabled=active && !busy,onClick={ absolute=true })
-                TextButton(text=if(!absolute) "组合偏移 ✓" else "组合偏移",enabled=active && !busy,onClick={ absolute=false })
+            item { Text("修改范围",itemModifier,fontSize=13.sp,color=ZeroTheme.colors.contentMuted) }
+            item { Row(itemModifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                listOf("当前会话","勾选消息","全部账号").forEachIndexed { index, label ->
+                    Chip(label,selected=mode==index,enabled=active && !busy && !(index!=2 && talker.isBlank()) && !(index==1 && selected.isEmpty())) { mode=index }
+                }
+            } }
+            item { Text("调整方式",itemModifier,fontSize=13.sp,color=ZeroTheme.colors.contentMuted) }
+            item { Row(itemModifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Chip("按偏移",selected=!absolute,enabled=active && !busy) { absolute=false }
+                Chip("设为指定时间",selected=absolute,enabled=active && !busy) { absolute=true }
             } }
             item { DropdownPreference(title="时区",items=zoneOptions,selectedIndex=zoneOptions.indexOf(zone).coerceAtLeast(0),onSelectedIndexChange={ zone=zoneOptions[it] },enabled=active && !busy) }
-            if(absolute) item { TextField(value=target,onValueChange={ target=it },label="yyyy-MM-dd HH:mm:ss.SSS",modifier=itemModifier.fillMaxWidth(),enabled=active && !busy) }
-            else {
-                item { OffsetPicker(values=offsets,enabled=active && !busy,onChange={ offsets=it },modifier=itemModifier.fillMaxWidth()) }
-            }
-            item { TextButton(text="生成数量与时间预览",enabled=active && !busy,onClick={
-                // Parse inputs on UI thread; immutable values are then handed to the IO worker.
+            if(absolute) item { AbsoluteTimePicker(absTime,time=::time,enabled=active && !busy,onStep={ f,d -> stepAbsolute(f,d) },modifier=itemModifier.fillMaxWidth()) }
+            else item { OffsetPicker(values=offsets,enabled=active && !busy,onChange={ offsets=it },modifier=itemModifier.fillMaxWidth()) }
+            item { TextButton(text="生成预览",enabled=active && !busy,onClick={
                 try {
                     val s=scope(); val a=adjustment(); val z=zone
                     var prepared: TimeEditPreview? = null
                     run(completed={ preview=prepared }) { val p=hub.editorRepo.preview(account!!,s,a,z,::cancelled); prepared=p; "预览已生成：${p.count} 条，变化 ${p.changed} 条" }
                 } catch(e: Exception) { message=e.message.orEmpty() }
             },modifier=itemModifier.fillMaxWidth()) }
-            if(preview != null) item { TextButton(text="查看预览并确认",enabled=active && !busy,onClick={ showPreview=true },modifier=itemModifier) }
+            if(preview != null) item { TextButton(text="查看预览并确认",variant=ButtonVariant.Primary,enabled=active && !busy,onClick={ showPreview=true },modifier=itemModifier.fillMaxWidth()) }
+
             item { SectionTitle("消息选择 · 当前会话已加载 ${rows.size} 条（时间 / msgId 稳定排序）") }
             items(rows,key={ "message-${it.msgId}" }) { row -> Row(itemModifier.fillMaxWidth()) {
                 Checkbox(state=ToggleableState(row.msgId in selected),enabled=active && !busy,onClick={ selected=if(row.msgId in selected) selected-row.msgId else selected+row.msgId })
-                Text("#${row.msgId} · ${time(row.time)} · type=${row.type}",Modifier.weight(1f).padding(8.dp))
+                Column(Modifier.weight(1f).padding(8.dp)) {
+                    Text("${time(row.time)}",fontSize=13.sp)
+                    Text("${messageKindName(row.type)} · #${row.msgId}",fontSize=12.sp,color=ZeroTheme.colors.contentMuted)
+                }
             } }
             item { Row(itemModifier) {
                 TextButton(text="继续加载 200 条",enabled=active && !busy && rows.size>=loaded,onClick={ loaded+=200; run { "消息列表已更新" } })
@@ -232,7 +243,61 @@ import kotlinx.coroutines.*
 private val OffsetNames = listOf("年", "月", "日", "时", "分", "秒")
 private val OffsetLimits = listOf(50L, 120L, 366L, 999L, 999L, 999L)
 
-/** Calendar and elapsed offsets chosen with presets and steppers; no free text entry. */
+private fun messageKindName(type: Int): String = when(type) {
+    1 -> "文本"; 3 -> "图片"; 34 -> "语音"; 43 -> "视频"; 47 -> "表情"
+    48 -> "位置"; 49 -> "链接/文件"; 10000 -> "系统消息"; else -> "消息类型 $type"
+}
+
+/** A compact selectable pill. */
+@Composable private fun Chip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val bg = if(selected) ZeroTheme.colors.accent else ZeroTheme.colors.card
+    val fg = if(selected) ZeroTheme.colors.onAccent else ZeroTheme.colors.content
+    Box(
+        Modifier.clip(RoundedCornerShape(50)).background(bg)
+            .clickable(enabled=enabled,onClick=onClick)
+            .padding(horizontal=14.dp,vertical=8.dp),
+        contentAlignment=Alignment.Center,
+    ) { Text(label,fontSize=14.sp,color=fg) }
+}
+
+/** Round −/+ stepper button used by the time pickers. */
+@Composable private fun StepButton(glyph: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(if(enabled) ZeroTheme.colors.card else ZeroTheme.colors.page)
+            .clickable(enabled=enabled,onClick=onClick),
+        contentAlignment=Alignment.Center,
+    ) { Text(glyph,fontSize=20.sp,color=if(enabled) ZeroTheme.colors.content else ZeroTheme.colors.contentMuted) }
+}
+
+/** One issue: where the message is now and where it will be placed. */
+@Composable private fun IssueCard(issue: ChatEditorRepository.TimeIssue, time: (Long) -> String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ZeroTheme.colors.card).padding(12.dp)) {
+        Text(issue.reason,fontSize=13.sp,color=ZeroTheme.colors.accent)
+        Spacer(Modifier.height(6.dp))
+        Text("现在  ${time(issue.current)}",fontSize=14.sp)
+        Text("移至  ${issue.suggested?.let { time(it) } ?: "无建议"}",fontSize=14.sp,color=ZeroTheme.colors.contentMuted)
+        Text("消息 #${issue.msgId}",fontSize=12.sp,color=ZeroTheme.colors.contentMuted,modifier=Modifier.padding(top=4.dp))
+    }
+}
+
+/** Absolute time set with −/+ steppers for year, month, day, hour and minute. */
+@Composable private fun AbsoluteTimePicker(valueMs: Long, time: (Long) -> String, enabled: Boolean, onStep: (Int, Int) -> Unit, modifier: Modifier = Modifier) {
+    val fields = listOf("年" to Calendar.YEAR, "月" to Calendar.MONTH, "日" to Calendar.DAY_OF_MONTH, "时" to Calendar.HOUR_OF_DAY, "分" to Calendar.MINUTE)
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(ZeroTheme.colors.card).padding(12.dp)) {
+        Text("目标时间  ${time(valueMs).dropLast(4)}",fontSize=15.sp,modifier=Modifier.padding(bottom=8.dp))
+        fields.forEach { (label,field) ->
+            Row(Modifier.fillMaxWidth().padding(vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(label,fontSize=15.sp,modifier=Modifier.width(32.dp))
+                Spacer(Modifier.weight(1f))
+                StepButton("−",enabled) { onStep(field,-1) }
+                Spacer(Modifier.width(12.dp))
+                StepButton("+",enabled) { onStep(field,1) }
+            }
+        }
+    }
+}
+
+/** Calendar and elapsed offsets as a stepper panel with a one-tap reset; no text entry. */
 @Composable private fun OffsetPicker(values: List<Long>, enabled: Boolean, onChange: (List<Long>) -> Unit, modifier: Modifier = Modifier) {
     fun shift(index: Int, delta: Long) {
         val next = values.toMutableList()
@@ -242,32 +307,21 @@ private val OffsetLimits = listOf(50L, 120L, 366L, 999L, 999L, 999L)
     val summary = values.indices.filter { values[it] != 0L }.joinToString("  ") {
         (if (values[it] > 0) "+" else "") + values[it] + OffsetNames[it]
     }.ifEmpty { "不偏移" }
-    Column(modifier) {
-        Text("当前偏移：$summary", fontSize = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                Triple("+1 天", 2, 1L), Triple("-1 天", 2, -1L), Triple("+7 天", 2, 7L),
-                Triple("+1 时", 3, 1L), Triple("-1 时", 3, -1L), Triple("+10 分", 4, 10L), Triple("-10 分", 4, -10L),
-                Triple("+1 月", 1, 1L), Triple("-1 月", 1, -1L), Triple("+1 年", 0, 1L), Triple("-1 年", 0, -1L),
-            ).forEach { (label, index, delta) ->
-                TextButton(text = label, enabled = enabled, onClick = { shift(index, delta) })
-            }
-            TextButton(text = "清零", enabled = enabled, onClick = { onChange(List(6) { 0L }) })
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(ZeroTheme.colors.card).padding(12.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("偏移：$summary",fontSize=15.sp,modifier=Modifier.weight(1f))
+            TextButton(text="清零",enabled=enabled && values.any { it != 0L },onClick={ onChange(List(6) { 0L }) })
         }
         Spacer(Modifier.height(8.dp))
         OffsetNames.forEachIndexed { index, name ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(name, fontSize = 15.sp, modifier = Modifier.width(32.dp))
-                TextButton(text = "−", enabled = enabled && values[index] > -OffsetLimits[index], onClick = { shift(index, -1L) }, modifier = Modifier.width(72.dp))
-                Text(
-                    (if (values[index] > 0) "+" else "") + values[index].toString(),
-                    fontSize = 16.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(text = "+", enabled = enabled && values[index] < OffsetLimits[index], onClick = { shift(index, 1L) }, modifier = Modifier.width(72.dp))
+            Row(Modifier.fillMaxWidth().padding(vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(name,fontSize=15.sp,modifier=Modifier.width(32.dp))
+                Spacer(Modifier.weight(1f))
+                StepButton("−",enabled && values[index] > -OffsetLimits[index]) { shift(index,-1L) }
+                Text((if (values[index] > 0) "+" else "") + values[index].toString(),fontSize=16.sp,textAlign=TextAlign.Center,modifier=Modifier.width(72.dp))
+                StepButton("+",enabled && values[index] < OffsetLimits[index]) { shift(index,1L) }
             }
         }
-        Text("年、月按日历计算（月末自动收敛）；日为日历日；时、分、秒为经过时长。", fontSize = 12.sp, color = ZeroTheme.colors.contentMuted, modifier = Modifier.padding(top = 6.dp))
+        Text("年、月按日历计算；日为日历日；时、分、秒为经过时长。",fontSize=12.sp,color=ZeroTheme.colors.contentMuted,modifier=Modifier.padding(top=6.dp))
     }
 }
