@@ -20,6 +20,7 @@ import app.wedeep.core.contacts.*
 import com.zeroui.kit.components.*
 import com.zeroui.template.core.appViewModel
 import com.zeroui.template.wechat.WeChatHub
+import com.zeroui.template.wechat.groupMembers
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
