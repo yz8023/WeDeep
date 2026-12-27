@@ -48,6 +48,7 @@ class ChatEditorRepository(private val hub: WeChatHub) {
         guard(account, cancelled)
         check(ws.readMeta(account)?.hash == account && ws.plain(account).isFile) { "Verified baseline missing" }
         val file = draft(account)
+        if (file.isFile) discardIfStale(account, file)
         if (!file.isFile) {
             check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
             val pending = File(file.parentFile, "draft.pending")
@@ -90,6 +91,34 @@ class ChatEditorRepository(private val hub: WeChatHub) {
             return db
         } catch(e: Exception) { db.close(); throw e }
     }
+    /**
+     * A draft built from an older baseline (the account was read again) is rebuilt when it holds
+     * no unrestored edits. When it does, it is kept and the caller must confirm a discard.
+     */
+    private fun discardIfStale(account: String, file: File) {
+        val (baseline, pending) = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            runCatching { scalar(db, "SELECT baseline FROM __wd_meta") }.getOrNull() to
+                runCatching { scalar(db, "SELECT count(*) FROM __wd_changes WHERE reverted=0").toInt() }.getOrDefault(0)
+        }
+        if (baseline == null || baseline == hash(ws.plain(account))) return
+        check(pending == 0) {
+            "Baseline replaced: 原始副本在重新读取后已更新，草稿中仍有 $pending 条未恢复的修改。请先恢复这些修改，或选择「放弃草稿并重建」。"
+        }
+        file.delete()
+        File(file.path + "-journal").delete()
+    }
+
+    /** Deletes the draft after explicit user confirmation; the next open rebuilds it from the verified baseline. */
+    @Synchronized fun discardDraft(account: String) {
+        guard(account) { false }
+        tickets.entries.removeAll { it.value.preview.account == account }
+        val file = draft(account)
+        file.delete()
+        File(file.path + "-journal").delete()
+        File(file.path + "-wal").delete()
+        File(file.parentFile, "draft.pending").delete()
+    }
+
     /** Canonical type-aware row fingerprint includes every column, not only the edited timestamp. */
     private fun fingerprint(c: Cursor): String {
         val md = MessageDigest.getInstance("SHA-256")

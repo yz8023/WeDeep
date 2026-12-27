@@ -398,6 +398,7 @@ fun ChatScreen(talker: String, focus: Long, onBack: () -> Unit, onNavigate: (App
                     }
                 }
             }
+            if (!ui.invalidated) ChatComposer()
         }
     }
 
@@ -482,7 +483,7 @@ private fun bubbleColor(mine: Boolean): Color = if (mine) colorResource(R.color.
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageRow(
+internal fun MessageRow(
     hash: String?,
     selfUser: String?,
     hub: WeChatHub,
@@ -492,6 +493,7 @@ private fun MessageRow(
     onImage: (ChatMessage, Rect?) -> Unit,
     onEditTime: (ChatMessage) -> Unit,
     onEditContent: (ChatMessage) -> Unit,
+    readOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val c = m.content
@@ -500,9 +502,11 @@ private fun MessageRow(
     val actions = remember(m.msgId, c) {
         buildList {
             add(BubbleAction("复制") { copyText(context, c.text.ifBlank { m.rawContent }) })
-            add(BubbleAction("修改时间") { onEditTime(m) })
-            if (c.kind == Kind.Text || c.kind == Kind.Emoji || c.kind == Kind.Quote) {
-                add(BubbleAction("编辑内容") { onEditContent(m) })
+            if (!readOnly) {
+                add(BubbleAction("修改时间") { onEditTime(m) })
+                if (c.kind == Kind.Text || c.kind == Kind.Emoji || c.kind == Kind.Quote) {
+                    add(BubbleAction("编辑内容") { onEditContent(m) })
+                }
             }
             if (m.rawContent.isNotBlank()) add(BubbleAction("查看原文") { rawVisible = true })
         }
