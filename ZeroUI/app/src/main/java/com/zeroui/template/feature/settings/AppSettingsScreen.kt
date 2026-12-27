@@ -61,6 +61,9 @@ import com.zeroui.kit.components.SectionTitle
 import com.zeroui.kit.components.SettingIcons
 import com.zeroui.kit.components.SwitchPreference
 import com.zeroui.kit.components.Text
+import com.zeroui.kit.components.TextField
+import com.zeroui.kit.theme.ZeroTheme
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.zeroui.kit.effect.BgEffectBackground
 import com.zeroui.kit.glass.LiquidSlider
 import com.zeroui.kit.glass.liquidGlass
@@ -106,9 +109,44 @@ fun AppSettingsPage(
     val context = LocalContext.current
     val controller = LocalAppController.current
     val telemetry = appContainer().telemetry
+    var query by rememberSaveable { mutableStateOf("") }
+    // A section is shown when the query is blank or matches any of its label resources.
+    fun hit(vararg labelIds: Int): Boolean =
+        query.isBlank() || labelIds.any { context.getString(it).contains(query.trim(), ignoreCase = true) }
+    val allLabels = listOf(
+        R.string.appearance, R.string.theme_settings, R.string.theme_settings_sub,
+        R.string.language, R.string.language_sub, R.string.log_section, R.string.app_log, R.string.app_log_sub,
+        R.string.update_section, R.string.auto_check_update, R.string.auto_check_update_sub,
+        R.string.privacy_section, R.string.stats_send, R.string.stats_send_sub, R.string.stats_preview,
+        R.string.stats_preview_sub, R.string.stats_reset, R.string.stats_reset_sub,
+        R.string.hide_launcher_icon, R.string.hide_launcher_icon_sub,
+        R.string.others, R.string.welcome_doc_terms, R.string.terms_sub, R.string.welcome_doc_disclaimer,
+        R.string.disclaimer_sub, R.string.about, R.string.about_sub,
+    )
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = pad) {
-        item { SectionTitle(stringResource(R.string.appearance)) }
         item {
+            ListCard(RowCardModifier) {
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = "搜索设置",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        if (query.isNotBlank() && allLabels.none { hit(it) }) {
+            item {
+                Text(
+                    "没有匹配的设置项",
+                    fontSize = 14.sp,
+                    color = ZeroTheme.colors.contentMuted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+        }
+        if (hit(R.string.appearance, R.string.theme_settings, R.string.theme_settings_sub)) item { SectionTitle(stringResource(R.string.appearance)) }
+        if (hit(R.string.theme_settings, R.string.theme_settings_sub)) item {
             ListCard(RowCardModifier) {
                 ArrowPreference(
                     title = stringResource(R.string.theme_settings),
@@ -119,8 +157,8 @@ fun AppSettingsPage(
             }
         }
 
-        item { SectionTitle(stringResource(R.string.language)) }
-        item {
+        if (hit(R.string.language, R.string.language_sub)) item { SectionTitle(stringResource(R.string.language)) }
+        if (hit(R.string.language, R.string.language_sub)) item {
             ListCard(RowCardModifier) {
                 DropdownPreference(
                     title = stringResource(R.string.language),
@@ -143,8 +181,8 @@ fun AppSettingsPage(
             }
         }
 
-        item { SectionTitle(stringResource(R.string.log_section)) }
-        item {
+        if (hit(R.string.log_section, R.string.app_log, R.string.app_log_sub)) item { SectionTitle(stringResource(R.string.log_section)) }
+        if (hit(R.string.app_log, R.string.app_log_sub)) item {
             ListCard(RowCardModifier) {
                 SwitchPreference(
                     title = stringResource(R.string.app_log),
@@ -160,8 +198,8 @@ fun AppSettingsPage(
         }
 
         if (WeDeepService.updateChecker != null) {
-            item { SectionTitle(stringResource(R.string.update_section)) }
-            item {
+            if (hit(R.string.update_section, R.string.auto_check_update, R.string.auto_check_update_sub)) item { SectionTitle(stringResource(R.string.update_section)) }
+            if (hit(R.string.auto_check_update, R.string.auto_check_update_sub)) item {
                 ListCard(RowCardModifier) {
                     SwitchPreference(
                         title = stringResource(R.string.auto_check_update),
@@ -174,8 +212,8 @@ fun AppSettingsPage(
             }
         }
 
-        item { SectionTitle(stringResource(R.string.privacy_section)) }
-        item {
+        if (hit(R.string.privacy_section, R.string.stats_send, R.string.stats_send_sub, R.string.stats_preview, R.string.stats_preview_sub, R.string.stats_reset, R.string.stats_reset_sub, R.string.hide_launcher_icon, R.string.hide_launcher_icon_sub)) item { SectionTitle(stringResource(R.string.privacy_section)) }
+        if (hit(R.string.privacy_section, R.string.stats_send, R.string.stats_send_sub, R.string.stats_preview, R.string.stats_preview_sub, R.string.stats_reset, R.string.stats_reset_sub, R.string.hide_launcher_icon, R.string.hide_launcher_icon_sub)) item {
             var iconVisible by remember { mutableStateOf(LauncherIcon.isVisible(context)) }
             var showHideConfirm by remember { mutableStateOf(false) }
             var previewText by remember { mutableStateOf<String?>(null) }
@@ -248,8 +286,8 @@ fun AppSettingsPage(
             )
         }
 
-        item { SectionTitle(stringResource(R.string.others)) }
-        item {
+        if (hit(R.string.others, R.string.welcome_doc_terms, R.string.terms_sub, R.string.welcome_doc_disclaimer, R.string.disclaimer_sub, R.string.about, R.string.about_sub)) item { SectionTitle(stringResource(R.string.others)) }
+        if (hit(R.string.others, R.string.welcome_doc_terms, R.string.terms_sub, R.string.welcome_doc_disclaimer, R.string.disclaimer_sub, R.string.about, R.string.about_sub)) item {
             ListCard(RowCardModifier) {
                 ArrowPreference(
                     title = stringResource(R.string.welcome_doc_terms),

@@ -16,6 +16,7 @@ import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextField
 import com.zeroui.kit.theme.ZeroTheme
 import com.zeroui.template.wechat.ChatCategory
+import com.zeroui.template.wechat.ArchiveScope
 import com.zeroui.template.wechat.ExportFilter
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -61,6 +62,7 @@ sealed interface ExportState {
     data class Running(val progress: ExportProgress?) : ExportState
     data class Done(val summary: ExportSummary) : ExportState
     data object Failed : ExportState
+    data object Saved : ExportState
 }
 
 class ExportViewModel(private val hub: WeChatHub, private val talker: String) : ViewModel() {
@@ -92,6 +94,28 @@ class ExportViewModel(private val hub: WeChatHub, private val talker: String) : 
                 }
             }
             state.value = result.fold({ ExportState.Done(it) }, { ExportState.Failed })
+        }
+    }
+
+    fun archive(tree: Uri, scope: ArchiveScope) {
+        val hash = hub.current.value ?: return
+        if (state.value is ExportState.Running) return
+        state.value = ExportState.Running(null)
+        job = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { hub.archiver.archive(hash, tree, scope, cancelled = { !isActive }, onProgress = { _, _ -> }) }
+            }
+            state.value = result.fold({ ExportState.Saved }, { ExportState.Failed })
+        }
+    }
+
+    fun annual(tree: Uri, year: Int) {
+        val hash = hub.current.value ?: return
+        if (state.value is ExportState.Running) return
+        state.value = ExportState.Running(null)
+        job = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { hub.annualReport(hash, tree, year) } }
+            state.value = result.fold({ ExportState.Saved }, { ExportState.Failed })
         }
     }
 
@@ -130,6 +154,16 @@ fun ExportScreen(talker: String, preset: String = "", onBack: () -> Unit) {
         )
     }
     val formats = ExportFormat.entries
+    val archiveScopes = ArchiveScope.entries
+    val reportYears = remember { listOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR), java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - 1) }
+    var archiveIndex by rememberSaveable { mutableIntStateOf(2) }
+    var reportIndex by rememberSaveable { mutableIntStateOf(0) }
+    val archivePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.archive(uri, archiveScopes[archiveIndex])
+    }
+    val reportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.annual(uri, reportYears[reportIndex])
+    }
     val running = ui is ExportState.Running
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.start(uri, formats[format], withMedia, incremental, currentFilter())
@@ -240,7 +274,48 @@ fun ExportScreen(talker: String, preset: String = "", onBack: () -> Unit) {
                 ExportState.Failed -> item {
                     AccentBanner(stringResource(R.string.wd_export_failed), itemModifier, danger = true)
                 }
+                ExportState.Saved -> item {
+                    AccentBanner("已保存到所选文件夹", itemModifier)
+                }
                 ExportState.Idle -> Unit
+            }
+            if (talker.isEmpty() && !running) {
+                item {
+                    ListCard(itemModifier) {
+                        DropdownPreference(
+                            title = "归档内容",
+                            items = archiveScopes.map { it.label },
+                            selectedIndex = archiveIndex,
+                            onSelectedIndexChange = { archiveIndex = it },
+                        )
+                    }
+                }
+                item {
+                    TextButton(
+                        text = "生成账号归档（ZIP）",
+                        onClick = { archivePicker.launch(null) },
+                        variant = ButtonVariant.Secondary,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+                item {
+                    ListCard(itemModifier) {
+                        DropdownPreference(
+                            title = "年度总结年份",
+                            items = reportYears.map { "$it 年" },
+                            selectedIndex = reportIndex,
+                            onSelectedIndexChange = { reportIndex = it },
+                        )
+                    }
+                }
+                item {
+                    TextButton(
+                        text = "生成年度总结（HTML）",
+                        onClick = { reportPicker.launch(null) },
+                        variant = ButtonVariant.Secondary,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
             }
             if (!running) {
                 item {

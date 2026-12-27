@@ -27,6 +27,10 @@ class WeChatHub(context: Context) {
     val service = AccountService(workspace)
     val media = MediaResolver(workspace, root)
     val exporter = Exporter(appContext, media)
+    val archiver = AccountArchive(appContext, workspace)
+    /** Writes the annual HTML report for [hash] into the SAF folder [treeUri]. */
+    fun annualReport(hash: String, treeUri: android.net.Uri, year: Int): android.net.Uri =
+        writeAnnualReport(appContext.contentResolver, treeUri, db(hash) ?: error("no database"), year, label(hash))
     val editorRepo: ChatEditorRepository by lazy { ChatEditorRepository(this) }
     val liveWriter: LiveWriter by lazy { LiveWriter(this, editorRepo) }
     fun startRootRead(accounts: List<String>) = DataTaskService.start(appContext, accounts)
