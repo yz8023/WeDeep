@@ -448,7 +448,7 @@ class ChatDb(plain: File) : Closeable {
 /** Content categories offered by the chat search, mirroring WeChat's filter chips. */
 enum class ChatCategory(val label: String) {
     Link("链接"), Image("图片"), Voice("语音"), Video("视频"), File("文件"),
-    RedPacket("红包"), MiniProgram("小程序"), LocationCard("位置名片"), Gift("礼物"),
+    RedPacket("红包"), MiniProgram("小程序"), LocationCard("位置名片"), Transfer("转账"),
 }
 
 /** True when a parsed message kind belongs to the category. */
@@ -461,7 +461,7 @@ fun ChatCategory.matches(kind: Kind): Boolean = when (this) {
     ChatCategory.RedPacket -> kind == Kind.RedPacket
     ChatCategory.MiniProgram -> kind == Kind.MiniProgram
     ChatCategory.LocationCard -> kind == Kind.Location || kind == Kind.Card
-    ChatCategory.Gift -> kind == Kind.Transfer
+    ChatCategory.Transfer -> kind == Kind.Transfer
 }
 
 private val CategoryFamilies: Map<ChatCategory, List<Int>> = mapOf(
@@ -473,7 +473,7 @@ private val CategoryFamilies: Map<ChatCategory, List<Int>> = mapOf(
     ChatCategory.RedPacket to listOf(49),
     ChatCategory.MiniProgram to listOf(49),
     ChatCategory.LocationCard to listOf(48, 42),
-    ChatCategory.Gift to listOf(49),
+    ChatCategory.Transfer to listOf(49),
 )
 
 private fun escapeLike(text: String): String =

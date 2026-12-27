@@ -44,6 +44,13 @@ fun MeScreen(bottomPadding: Dp, onNavigate: (AppRoute) -> Unit) {
                         enabled = current != null,
                         onClick = { onNavigate(AppRoute.Export("")) },
                     )
+                    ArrowPreference(
+                        title = "转账与红包导出",
+                        summary = "全部会话中的转账、红包消息，可选格式与时间范围",
+                        startAction = { PreferenceIcon(SettingIcons.tune) },
+                        enabled = current != null,
+                        onClick = { onNavigate(AppRoute.Export("", preset = "money")) },
+                    )
                 }
             }
         }

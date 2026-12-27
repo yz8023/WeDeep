@@ -107,14 +107,18 @@ class ExportViewModel(private val hub: WeChatHub, private val talker: String) : 
 
 /** Export wizard for one conversation or the whole account. */
 @Composable
-fun ExportScreen(talker: String, onBack: () -> Unit) {
-    val vm = appViewModel(key = "export-$talker") { ExportViewModel(wechat, talker) }
+fun ExportScreen(talker: String, preset: String = "", onBack: () -> Unit) {
+    val vm = appViewModel(key = "export-$talker-$preset") { ExportViewModel(wechat, talker) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var format by rememberSaveable { mutableIntStateOf(2) }
     var withMedia by rememberSaveable { mutableStateOf(true) }
     var incremental by rememberSaveable { mutableStateOf(false) }
-    var categories by remember { mutableStateOf<Set<ChatCategory>>(emptySet()) }
+    var categories by remember {
+        mutableStateOf<Set<ChatCategory>>(
+            if (preset == "money") setOf(ChatCategory.RedPacket, ChatCategory.Transfer) else emptySet(),
+        )
+    }
     var rangeIndex by remember { mutableIntStateOf(0) }
     var keyword by remember { mutableStateOf("") }
     fun currentFilter(): ExportFilter {

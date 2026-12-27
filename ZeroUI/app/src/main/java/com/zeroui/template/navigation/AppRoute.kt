@@ -44,7 +44,7 @@ sealed interface AppRoute : NavKey {
     data class AccountDetail(val hash: String) : AppRoute
 
     @Serializable
-    data class Export(val talker: String = "") : AppRoute
+    data class Export(val talker: String = "", val preset: String = "") : AppRoute
 
     @Serializable
     data class MediaGrid(val talker: String) : AppRoute

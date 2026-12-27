@@ -217,7 +217,7 @@ private fun AppNavGraph(pageTransition: PageTransition, blocks: List<Block>) {
             AccountsScreen(onBack = { controller.pop() }, onOpenAccount = { navigate(AppRoute.AccountDetail(it)) })
         }
         page<AppRoute.AccountDetail>(controller) { route -> AccountDetailScreen(hash = route.hash, onBack = { controller.pop() }) }
-        page<AppRoute.Export>(controller) { route -> ExportScreen(talker = route.talker, onBack = { controller.pop() }) }
+        page<AppRoute.Export>(controller) { route -> ExportScreen(talker = route.talker, preset = route.preset, onBack = { controller.pop() }) }
         page<AppRoute.MediaGrid>(controller) { route -> MediaGridScreen(talker = route.talker, onBack = { controller.pop() },onNavigate = navigate) }
         page<AppRoute.ChatEdit>(controller) { route -> ChatEditScreen(talker = route.talker, onBack = { controller.pop() }) }
         page<AppRoute.ChatSearch>(controller) { route ->
