@@ -18,7 +18,7 @@ class MediaJumpReviewInstrumentation:Instrumentation() {
  private var display=0
  override fun onCreate(arguments:Bundle?){display=arguments?.getString("display")?.toIntOrNull() ?: 0;start()}
  private fun descendants(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo> = buildList {add(n);for(i in 0 until n.childCount)n.getChild(i)?.let{addAll(descendants(it))}}
- private fun nodes()=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap {it.root?.takeIf {r->r.packageName?.toString()=="app.wedeep.test"}?.let(::descendants).orEmpty()}
+ private fun nodes()=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty().flatMap {it.root?.takeIf {r->r.packageName?.toString()=="app.wedeep.test"}?.let(::descendants).orEmpty()}
  private fun waitUntil(check:()->Boolean){val end=SystemClock.elapsedRealtime()+20000;while(SystemClock.elapsedRealtime()<end){if(check())return;Thread.sleep(200)};error("UI wait timeout")}
  override fun onStart(){
   val hub=(targetContext.applicationContext as ZeroApp).container.wechat;val ws=hub.workspace;val old=hub.current.value

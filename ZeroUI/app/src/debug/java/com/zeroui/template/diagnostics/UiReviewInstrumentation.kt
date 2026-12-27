@@ -22,7 +22,7 @@ class UiReviewInstrumentation : Instrumentation() {
         for(i in 0 until node.childCount) node.getChild(i)?.let { addAll(descendants(it)) }
     }
     private fun nodes(display: Int): List<AccessibilityNodeInfo> =
-        (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { window ->
+        (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty().flatMap { window ->
             window.root?.takeIf { it.packageName?.toString() == "app.wedeep.test" }?.let(::descendants).orEmpty()
         }
     private fun waitFor(display: Int,description: String,predicate: (List<AccessibilityNodeInfo>) -> Boolean) {

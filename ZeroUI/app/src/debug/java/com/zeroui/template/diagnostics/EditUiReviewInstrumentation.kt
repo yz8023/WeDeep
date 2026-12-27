@@ -22,7 +22,7 @@ class EditUiReviewInstrumentation : Instrumentation() {
     private val checks=mutableListOf<String>()
     override fun onCreate(arguments: Bundle?) { display=arguments?.getString("display")?.toIntOrNull() ?: 0; start() }
     private fun descendants(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList { add(n); for(i in 0 until n.childCount) n.getChild(i)?.let { addAll(descendants(it)) } }
-    private fun nodes(): List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString()=="app.wedeep.test" }?.let(::descendants).orEmpty() }
+    private fun nodes(): List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString()=="app.wedeep.test" }?.let(::descendants).orEmpty() }
     private fun label(n: AccessibilityNodeInfo)=n.text?.toString().orEmpty()+n.contentDescription?.toString().orEmpty()
     private fun waitFor(name: String, condition: () -> Boolean) {
         val end=SystemClock.elapsedRealtime()+20000

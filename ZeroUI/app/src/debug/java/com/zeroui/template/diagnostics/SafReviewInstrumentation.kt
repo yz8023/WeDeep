@@ -28,7 +28,7 @@ class SafReviewInstrumentation : Instrumentation() {
         groups=arguments?.getString("groups")=="true"; start()
     }
     private fun descendants(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo> = buildList { add(n); for(i in 0 until n.childCount) n.getChild(i)?.let { addAll(descendants(it)) } }
-    private fun nodes():List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString() in setOf("app.wedeep.test",picker,"com.android.documentsui","com.coloros.filemanager") }?.let(::descendants).orEmpty() }
+    private fun nodes():List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString() in setOf("app.wedeep.test",picker,"com.android.documentsui","com.coloros.filemanager") }?.let(::descendants).orEmpty() }
     private fun label(n:AccessibilityNodeInfo)=n.text?.toString().orEmpty()+n.contentDescription?.toString().orEmpty()
     private fun waitFor(name:String, predicate:()->Boolean) { val end=SystemClock.elapsedRealtime()+20000; while(SystemClock.elapsedRealtime()<end) { if(predicate()) { checks+=name; return }; Thread.sleep(150) }; error("UI_TIMEOUT:$name") }
     private fun touch(n:AccessibilityNodeInfo) {
@@ -52,7 +52,7 @@ class SafReviewInstrumentation : Instrumentation() {
             require(display>0)
             val info=uiAutomation.serviceInfo; info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS; info.packageNames=null; uiAutomation.serviceInfo=info
             if(mode=="inspect") {
-                val windows=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty()
+                val windows=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty()
                 File(ws.base,"saf-window-inspect.json").writeText(buildJsonArray { windows.forEach { w -> add(buildJsonObject { put("window",w.id); put("type",w.type); put("title",w.title?.toString().orEmpty()); put("rootPackage",w.root?.packageName?.toString().orEmpty()); put("labels",JsonArray(w.root?.let(::descendants).orEmpty().map { JsonPrimitive(label(it)) })) }) } }.toString())
                 result.putString("result","SAF_INSPECTED"); finish(Activity.RESULT_OK,result); return
             }
@@ -126,7 +126,7 @@ class SafReviewInstrumentation : Instrumentation() {
             if(mode!="probe" && mode!="save_probe") ws.deleteAccount(id)
             finish(Activity.RESULT_OK,result)
         } catch(e:Exception) {
-            report.writeText(buildJsonObject { put("status","FAIL"); put("error","${e.javaClass.simpleName}:${e.message}"); put("checks",JsonArray(checks.map(::JsonPrimitive))); put("labels",JsonArray(nodes().map { JsonPrimitive(label(it)) })); put("fixture",id); put("resolved_picker",picker); put("window_packages",JsonArray((if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().map { JsonPrimitive("${it.id}:${it.title}:${it.root?.packageName}") })) }.toString())
+            report.writeText(buildJsonObject { put("status","FAIL"); put("error","${e.javaClass.simpleName}:${e.message}"); put("checks",JsonArray(checks.map(::JsonPrimitive))); put("labels",JsonArray(nodes().map { JsonPrimitive(label(it)) })); put("fixture",id); put("resolved_picker",picker); put("window_packages",JsonArray((if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else android.util.SparseArray<List<android.view.accessibility.AccessibilityWindowInfo>>().apply{put(display,uiAutomation.windows)}).get(display).orEmpty().map { JsonPrimitive("${it.id}:${it.title}:${it.root?.packageName}") })) }.toString())
             hub.select(old); result.putString("error",e.toString()); finish(Activity.RESULT_CANCELED,result)
         }
     }
