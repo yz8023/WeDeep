@@ -110,9 +110,6 @@ fun AppSettingsPage(
     val controller = LocalAppController.current
     val telemetry = appContainer().telemetry
     var query by rememberSaveable { mutableStateOf("") }
-    // A section is shown when the query is blank or matches any of its label resources.
-    fun hit(vararg labelIds: Int): Boolean =
-        query.isBlank() || labelIds.any { context.getString(it).contains(query.trim(), ignoreCase = true) }
     val allLabels = listOf(
         R.string.appearance, R.string.theme_settings, R.string.theme_settings_sub,
         R.string.language, R.string.language_sub, R.string.log_section, R.string.app_log, R.string.app_log_sub,
@@ -123,6 +120,11 @@ fun AppSettingsPage(
         R.string.others, R.string.welcome_doc_terms, R.string.terms_sub, R.string.welcome_doc_disclaimer,
         R.string.disclaimer_sub, R.string.about, R.string.about_sub,
     )
+    // Resolved during composition with stringResource so the labels follow configuration changes.
+    val labelText: Map<Int, String> = allLabels.associateWith { stringResource(it) }
+    // A section is shown when the query is blank or matches any of its label resources.
+    fun hit(vararg labelIds: Int): Boolean =
+        query.isBlank() || labelIds.any { (labelText[it] ?: "").contains(query.trim(), ignoreCase = true) }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = pad) {
         item {
             ListCard(RowCardModifier) {
