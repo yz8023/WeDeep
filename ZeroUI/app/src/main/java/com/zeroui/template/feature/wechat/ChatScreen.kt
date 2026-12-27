@@ -164,6 +164,7 @@ class ChatViewModel(private val hub: WeChatHub, private val talker: String, priv
                         notice = if(focus > 0 && messages.isEmpty()) "目标消息已删除或不属于当前会话" else "")
                 }
                 if (valid()) state.value = result ?: ChatUi(loading = false, error = true)
+                refreshPending()
             } catch (_: CancellationException) { } catch (_: Exception) {
                 if(valid()) state.update { it.copy(loading = false,error = true) }
             }
@@ -286,6 +287,38 @@ class ChatViewModel(private val hub: WeChatHub, private val talker: String, priv
         }
     }
 
+    /** Messages sent into the edit copy; they are not in the original copy, so they are merged here. */
+    private fun refreshPending() {
+        val account = accountId ?: return
+        viewModelScope.launch {
+            val pending = try {
+                withContext(Dispatchers.IO) { hub.editorRepo.pendingMessages(account, talker) }
+            } catch (_: CancellationException) { return@launch } catch (_: Exception) { return@launch }
+            if (pending.isEmpty() || !valid()) return@launch
+            state.update { s ->
+                val merged = (s.messages + pending).distinctBy { it.msgId }.sortedWith(compareBy<ChatMessage>({ it.time }, { it.msgId }))
+                s.copy(messages = merged, scrollTo = if (focus > 0) s.scrollTo else merged.last().msgId)
+            }
+        }
+    }
+
+    /** Writes one text message into the edit copy; it appears in this chat at once. */
+    fun send(text: String) {
+        if (!valid() || text.isBlank()) return
+        val account = accountId ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { hub.editorRepo.sendText(account, talker, text) }
+                if (valid()) {
+                    state.update { it.copy(notice = "已写入编辑副本，写回微信后生效") }
+                    refreshPending()
+                }
+            } catch (_: CancellationException) { } catch (e: Exception) {
+                if (valid()) state.update { it.copy(notice = "发送失败：${e.message.orEmpty().take(140)}") }
+            }
+        }
+    }
+
     private companion object { const val PageSize = 50 }
 }
 
@@ -398,7 +431,7 @@ fun ChatScreen(talker: String, focus: Long, onBack: () -> Unit, onNavigate: (App
                     }
                 }
             }
-            if (!ui.invalidated) ChatComposer()
+            if (!ui.invalidated) ChatComposer(onSend = vm::send)
         }
     }
 

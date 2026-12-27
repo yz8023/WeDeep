@@ -55,7 +55,7 @@ import kotlinx.coroutines.*
     var checked by remember { mutableStateOf(false) }
     val active = account != null && !invalidated && current == account
     val isRootAccount = account?.let { hub.workspace.readMeta(it)?.source == Source.Root.name } ?: false
-    val hasEdits = history.any { it.kind == "EDIT" && it.remaining > 0 }
+    val hasEdits = history.any { (it.kind == "EDIT" || it.kind == "SEND") && it.remaining > 0 }
     val itemModifier = Modifier.padding(horizontal=12.dp,vertical=4.dp)
     fun cancelled() = cancelFlag.get() || invalidated || hub.current.value != account
     fun scope(): EditScope = when(mode) {
@@ -207,12 +207,12 @@ import kotlinx.coroutines.*
             } }
             item { Row(itemModifier) {
                 TextButton(text="恢复勾选消息",enabled=active && !busy && selected.isNotEmpty(),onClick={ includeSelected=true; restoreRequest="ALL" })
-                TextButton(text="恢复全部编辑",enabled=active && !busy && history.any { it.kind=="EDIT" && it.remaining>0 },onClick={ includeSelected=false; restoreRequest="ALL" })
+                TextButton(text="恢复全部编辑",enabled=active && !busy && history.any { (it.kind=="EDIT" || it.kind=="SEND") && it.remaining>0 },onClick={ includeSelected=false; restoreRequest="ALL" })
             } }
             item { SectionTitle("持久操作记录 · 最近 50 次") }
             items(history.take(50),key={ "op-${it.id}" }) { op -> Column(itemModifier) {
                 Text("${op.kind} · ${time(op.createdAt)} · ${op.count} 条 · 待恢复 ${op.remaining}")
-                if(op.kind=="EDIT" && op.remaining>0) TextButton(text="恢复此操作",enabled=active && !busy,onClick={ includeSelected=false; restoreRequest=op.id })
+                if((op.kind=="EDIT" || op.kind=="SEND") && op.remaining>0) TextButton(text="恢复此操作",enabled=active && !busy,onClick={ includeSelected=false; restoreRequest=op.id })
             } }
             item { SectionTitle("写回微信") }
             item { Text(if(isRootAccount) "重新加密编辑副本并通过 root 写入微信数据库；写入前备份、写入后校验，失败自动还原。" else "当前账号不是通过 root 读取的，无法直接写入微信；可生成离线安装包，拷贝到设备后以 root 运行 install.sh。",itemModifier) }

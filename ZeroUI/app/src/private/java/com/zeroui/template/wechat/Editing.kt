@@ -1,6 +1,8 @@
 package com.zeroui.template.wechat
 
+import android.content.ContentValues
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import app.wedeep.core.model.TimeAdjustment
 import java.io.File
@@ -170,6 +172,14 @@ class ChatEditorRepository(private val hub: WeChatHub) {
         db.execSQL("INSERT INTO __wd_ops(id,kind,created,label,zone) VALUES(?,?,?,?,?)",arrayOf<Any?>(id,kind,System.currentTimeMillis(),label,zone))
         return id
     }
+    /** Removes an inserted message after checking it is still exactly as it was sent. */
+    private fun undoSend(db: SQLiteDatabase, row: Change) {
+        if(rowHash(db,row.id) != row.fingerprint) throw EditConflict("Sent message changed: ${row.id}")
+        db.compileStatement("DELETE FROM message WHERE msgId=? AND talker=?").use { s ->
+            s.bindLong(1,row.id); s.bindString(2,row.talker)
+            if(s.executeUpdateDelete() != 1) throw EditConflict("Sent message conflict: ${row.id}")
+        }
+    }
     private fun change(db: SQLiteDatabase, op: String, row: Change) {
         if(rowHash(db,row.id) != row.fingerprint) throw EditConflict("Message changed: ${row.id}")
         db.compileStatement("UPDATE message SET createTime=? WHERE msgId=? AND createTime=? AND talker=?").use { s ->
@@ -219,6 +229,59 @@ class ChatEditorRepository(private val hub: WeChatHub) {
             } finally { db.endTransaction() }
         }
     }
+    /**
+     * Adds one outgoing text message to the edit copy. The row is cloned from the newest message of
+     * [talker] so every other column keeps a valid shape; it reaches WeChat only through write-back.
+     */
+    @Synchronized fun sendText(account: String, talker: String, text: String, cancelled: () -> Boolean = { false }): Long {
+        val body = text.trim()
+        require(body.isNotEmpty() && body.length <= 2000) { "消息内容为空或超过 2000 字" }
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                guard(account, cancelled)
+                val values = db.rawQuery("SELECT * FROM message WHERE talker=? ORDER BY createTime DESC, msgId DESC LIMIT 1", arrayOf(talker)).use { c ->
+                    if(!c.moveToFirst()) null else ContentValues().also { DatabaseUtils.cursorRowToContentValues(c, it) }
+                } ?: error("该会话没有可参照的消息结构，无法发送")
+                val now = System.currentTimeMillis()
+                val id = db.rawQuery("SELECT coalesce(max(msgId),0)+1 FROM message", null).use { c -> c.moveToFirst(); c.getLong(0) }
+                values.put("msgId", id)
+                if(values.containsKey("msgSvrId")) values.put("msgSvrId", -now - id)
+                values.put("type", 1)
+                values.put("isSend", 1)
+                values.put("createTime", now)
+                values.put("talker", talker)
+                values.put("content", body)
+                if(values.containsKey("imgPath")) values.put("imgPath", "")
+                for(blob in listOf("lvbuffer", "payload")) if(values.containsKey(blob)) values.putNull(blob)
+                db.insertOrThrow("message", null, values)
+                val op = operation(db, "SEND", body.take(12), TimeZone.getDefault().id)
+                db.execSQL("INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash,reverted) VALUES(?,?,?,?,?,?,?,0)",
+                    arrayOf<Any?>(op, id, talker, 0L, now, "", rowHash(db, id)))
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful()
+                id
+            } finally { db.endTransaction() }
+        }
+    }
+
+    /** Ids of messages sent into the edit copy for [talker] that have not been restored. */
+    @Synchronized fun pendingSends(account: String, talker: String): List<Long> {
+        if(!draft(account).isFile) return emptyList()
+        return open(account) { false }.use { db ->
+            db.rawQuery("SELECT c.msgId FROM __wd_changes c JOIN __wd_ops o ON o.id=c.op WHERE o.kind='SEND' AND c.reverted=0 AND c.talker=? ORDER BY c.rowid", arrayOf(talker)).use { c ->
+                buildList { while(c.moveToNext()) add(c.getLong(0)) }
+            }
+        }
+    }
+
+    /** The sent messages as the chat should show them; read from the draft, not from the original copy. */
+    @Synchronized fun pendingMessages(account: String, talker: String): List<ChatMessage> {
+        val ids = pendingSends(account, talker)
+        if(ids.isEmpty()) return emptyList()
+        return ChatDb(draft(account)).use { db -> ids.mapNotNull { db.message(talker, it) } }
+    }
+
     @Synchronized fun history(account: String): List<EditOperation> = open(account) { false }.use { db ->
         db.rawQuery("SELECT o.id,o.kind,o.created,count(c.msgId),coalesce(sum(CASE WHEN c.reverted=0 THEN 1 ELSE 0 END),0) FROM __wd_ops o LEFT JOIN __wd_changes c ON o.id=c.op GROUP BY o.seq ORDER BY o.seq DESC",null).use { c ->
             buildList { while(c.moveToNext()) add(EditOperation(c.getString(0),c.getString(1),c.getLong(2),c.getInt(3),c.getInt(4))) }
@@ -231,8 +294,9 @@ class ChatEditorRepository(private val hub: WeChatHub) {
         val epoch=hub.revision.value
         db.beginTransaction()
         try {
-            val operations = db.rawQuery("SELECT id FROM __wd_ops WHERE kind='EDIT'"+(if(operationId != null) " AND id=?" else "")+" ORDER BY seq DESC",operationId?.let { arrayOf(it) }).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
+            val operations = db.rawQuery("SELECT id FROM __wd_ops WHERE kind IN ('EDIT','SEND')"+(if(operationId != null) " AND id=?" else "")+" ORDER BY seq DESC",operationId?.let { arrayOf(it) }).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
             var restored = 0
+            val sendOps = db.rawQuery("SELECT id FROM __wd_ops WHERE kind='SEND'", null).use { c -> buildSet { while(c.moveToNext()) add(c.getString(0)) } }
             for(original in operations) {
                 val rows = db.rawQuery("SELECT msgId,talker,afterTime,beforeTime,afterHash FROM __wd_changes WHERE op=? AND reverted=0",arrayOf(original)).use { c ->
                     buildList { while(c.moveToNext()) if(ids == null || c.getLong(0) in ids) add(Change(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4))) }
@@ -243,7 +307,7 @@ class ChatEditorRepository(private val hub: WeChatHub) {
                 }
                 val op = operation(db,"RESTORE",original,"")
                 for(row in rows) {
-                    guard(account,cancelled); check(hub.revision.value == epoch) { "Account context changed" }; change(db,op,row)
+                    guard(account,cancelled); check(hub.revision.value == epoch) { "Account context changed" }; if(original in sendOps) undoSend(db,row) else change(db,op,row)
                     db.execSQL("UPDATE __wd_changes SET reverted=1 WHERE op=? AND msgId=?",arrayOf<Any?>(original,row.id)); restored++
                 }
                 // Full-operation restores recover the original summary value, with a strict CAS.
@@ -278,7 +342,7 @@ class ChatEditorRepository(private val hub: WeChatHub) {
 
     /** True when at least one EDIT operation still has unrestored changes. */
     @Synchronized fun hasUnrestoredEdits(account: String): Boolean =
-        history(account).any { it.kind == "EDIT" && it.remaining > 0 }
+        history(account).any { (it.kind == "EDIT" || it.kind == "SEND") && it.remaining > 0 }
 
     /** A message whose stored time looks wrong, with the value to restore when known. */
     data class TimeIssue(

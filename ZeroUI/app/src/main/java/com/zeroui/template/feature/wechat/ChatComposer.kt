@@ -56,14 +56,14 @@ private val MoreChoices = listOf(
 
 /**
  * Bottom composer in the WeChat layout: voice toggle, input, emoji, and a plus panel.
- * Sending is not wired to any write path yet, so send, media and call actions only report that.
+ * Text is written into the edit copy; media, voice and call actions are not wired yet and only report that.
  */
 @Composable
-fun ChatComposer(modifier: Modifier = Modifier) {
+fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
     val context = LocalContext.current
     var panel by remember { mutableStateOf(ComposerPanel.None) }
     var text by remember { mutableStateOf("") }
-    fun notReady() = Toast.makeText(context, "该功能尚未接入：消息需要写入编辑副本后才能发送", Toast.LENGTH_SHORT).show()
+    fun notReady() = Toast.makeText(context, "该功能暂未开放，目前支持文字消息", Toast.LENGTH_SHORT).show()
 
     Column(modifier.fillMaxWidth().imePadding()) {
         HorizontalDivider()
@@ -104,7 +104,7 @@ fun ChatComposer(modifier: Modifier = Modifier) {
                     Icon(MiuixIcons.Add, contentDescription = "更多", tint = ZeroTheme.colors.content)
                 }
             } else {
-                TextButton(text = "发送", onClick = { notReady() })
+                TextButton(text = "发送", onClick = { onSend(text); text = "" })
             }
         }
         when (panel) {
