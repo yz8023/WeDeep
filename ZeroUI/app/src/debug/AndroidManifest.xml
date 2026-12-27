@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <application><activity android:name="com.zeroui.template.diagnostics.ReviewActivity" android:exported="true" /><provider android:name="com.zeroui.template.diagnostics.ReviewDocumentsProvider" android:authorities="${applicationId}.review.documents" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+    <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+    </provider></application>
+    <instrumentation android:name="com.zeroui.template.diagnostics.SnapshotInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.UiReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.MediaReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.EditReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.EditUiReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.RealEditReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.CrashEditInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.SafReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.VoicePlaybackInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.ArtifactReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.ArtifactFaultInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.RootMediaDiagnosticInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.AccountMediaRegressionInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+    <instrumentation android:name="com.zeroui.template.diagnostics.MediaJumpReviewInstrumentation" android:targetPackage="app.wedeep.test" android:functionalTest="true" />
+</manifest>

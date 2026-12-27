@@ -1,0 +1,477 @@
+package com.zeroui.template.wechat
+
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import app.wedeep.core.model.TimeAdjustment
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+
+/** All writes are confined to an independent draft. plain.db remains the verified baseline. */
+data class EditScope(val talker: String? = null, val messageIds: Set<Long>? = null) {
+    init { require(messageIds == null || messageIds.isNotEmpty()) { "Empty message selection" } }
+    val label: String get() = when { messageIds != null -> "消息选择 ${messageIds.size} 条"; talker != null -> "当前会话"; else -> "当前账号全部" }
+}
+data class EditRow(val msgId: Long, val talker: String, val time: Long, val type: Int)
+data class TimePreviewRow(val msgId: Long, val before: Long, val after: Long)
+data class TimeEditPreview(val token: String, val account: String, val scope: String, val zone: String,
+    val count: Int, val changed: Int, val samples: List<TimePreviewRow>, val beforeMin: Long, val beforeMax: Long,
+    val afterMin: Long, val afterMax: Long)
+data class EditOperation(val id: String, val kind: String, val createdAt: Long, val count: Int, val remaining: Int)
+class EditConflict(message: String) : IllegalStateException(message)
+
+class ChatEditorRepository(private val hub: WeChatHub) {
+    private val ws get() = hub.workspace
+    private data class Change(val id: Long, val talker: String, val before: Long, val after: Long, val fingerprint: String)
+    private data class Ticket(val preview: TimeEditPreview, val revision: Long, val epoch: Int, val scope: EditScope, val summaries: Map<String,JsonObject?>, val rows: List<Change>, val createdAt: Long)
+    private val tickets = linkedMapOf<String, Ticket>()
+    private fun draft(account: String) = File(ws.dir(account), "editing/draft.db")
+    private fun hash(file: File): String = file.inputStream().use { input ->
+        val md = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(65536)
+        while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    private fun guard(account: String, cancelled: () -> Boolean) {
+        check(!cancelled() && !Thread.currentThread().isInterrupted) { "Edit cancelled" }
+        check(hub.current.value == account && !hub.prepareState.value.running) { "Account changed or preparation running" }
+    }
+    private fun scalar(db: SQLiteDatabase, sql: String, args: Array<String>? = null): String =
+        db.rawQuery(sql, args).use { check(it.moveToFirst()); it.getString(0) }
+    private fun open(account: String, cancelled: () -> Boolean): SQLiteDatabase {
+        guard(account, cancelled)
+        check(ws.readMeta(account)?.hash == account && ws.plain(account).isFile) { "Verified baseline missing" }
+        val file = draft(account)
+        if (!file.isFile) {
+            check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
+            val pending = File(file.parentFile, "draft.pending")
+            pending.delete()
+            val source = ws.plain(account)
+            val stamp = hash(source)
+            check(file.parentFile!!.usableSpace > source.length() * 2 + 32L * 1024 * 1024) { "Insufficient draft space" }
+            try {
+                source.inputStream().use { input -> pending.outputStream().use { output ->
+                    val buffer = ByteArray(65536)
+                    while (true) { guard(account, cancelled); val n = input.read(buffer); if (n < 0) break; output.write(buffer,0,n) }
+                    output.fd.sync()
+                } }
+                check(hash(pending) == stamp && hash(source) == stamp) { "Baseline changed while copying" }
+                SQLiteDatabase.openDatabase(pending.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+                    check(scalar(db, "PRAGMA integrity_check") == "ok") { "Draft integrity failure" }
+                    check(scalar(db, "SELECT count(*) FROM sqlite_master WHERE name LIKE '__wd_%'") == "0") { "Reserved edit schema exists" }
+                    check(scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('message','rconversation')") == "0") { "Unsupported message triggers" }
+                    check(scalar(db,"PRAGMA journal_mode=DELETE").equals("delete",ignoreCase=true))
+                    db.execSQL("PRAGMA synchronous=FULL")
+                    db.beginTransaction()
+                    try {
+                        db.execSQL("CREATE TABLE __wd_meta(account TEXT NOT NULL,baseline TEXT NOT NULL,revision INTEGER NOT NULL)")
+                        db.execSQL("INSERT INTO __wd_meta VALUES(?,?,0)",arrayOf(account,stamp))
+                        db.execSQL("CREATE TABLE __wd_ops(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL,label TEXT NOT NULL,zone TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE __wd_changes(op TEXT NOT NULL,msgId INTEGER NOT NULL,talker TEXT NOT NULL,beforeTime INTEGER NOT NULL,afterTime INTEGER NOT NULL,beforeHash TEXT NOT NULL,afterHash TEXT NOT NULL,reverted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(op,msgId))")
+                        db.execSQL("CREATE TABLE __wd_summary(op TEXT NOT NULL,username TEXT NOT NULL,beforeJson TEXT NOT NULL,afterJson TEXT NOT NULL,PRIMARY KEY(op,username))")
+                        db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                }
+                guard(account, cancelled)
+                check(pending.renameTo(file)) { "Draft promotion failed" }
+            } finally { pending.delete(); File(pending.path+"-journal").delete() }
+        }
+        val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+        try {
+            check(scalar(db,"SELECT account FROM __wd_meta") == account) { "Draft identity mismatch" }
+            check(scalar(db,"SELECT baseline FROM __wd_meta") == hash(ws.plain(account))) { "Baseline replaced; keep draft for recovery" }
+            db.execSQL("PRAGMA synchronous=FULL")
+            return db
+        } catch(e: Exception) { db.close(); throw e }
+    }
+    /** Canonical type-aware row fingerprint includes every column, not only the edited timestamp. */
+    private fun fingerprint(c: Cursor): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        for(i in 0 until c.columnCount) {
+            val type = c.getType(i)
+            val data = when(type) { Cursor.FIELD_TYPE_NULL -> byteArrayOf(); Cursor.FIELD_TYPE_BLOB -> c.getBlob(i); else -> c.getString(i).toByteArray(Charsets.UTF_8) }
+            md.update("${c.getColumnName(i)}:$type:${data.size}:".toByteArray()); md.update(data)
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    private fun rowHash(db: SQLiteDatabase, id: Long): String = db.rawQuery("SELECT * FROM message WHERE msgId=?",arrayOf(id.toString())).use {
+        if(!it.moveToFirst()) throw EditConflict("Message missing: $id")
+        fingerprint(it)
+    }
+    private fun queryScope(db: SQLiteDatabase, scope: EditScope, block: (Cursor) -> Unit) {
+        val conditions=buildList { if(scope.talker != null) add("talker=?"); scope.messageIds?.let { ids -> require(ids.size<=100000) { "Selection exceeds 100000 IDs" }; add("msgId IN (${ids.joinToString(",")})") } }
+        val where = if(conditions.isEmpty()) "" else " WHERE "+conditions.joinToString(" AND ")
+        db.rawQuery("SELECT * FROM message$where ORDER BY createTime,msgId",scope.talker?.let { arrayOf(it) }).use { c ->
+            val id = c.getColumnIndexOrThrow("msgId")
+            var matched = 0
+            while(c.moveToNext()) if(scope.messageIds == null || c.getLong(id) in scope.messageIds) { matched++; block(c) }
+            if(scope.messageIds != null && matched != scope.messageIds.size) throw EditConflict("Selected messages missing or outside conversation")
+        }
+    }
+    @Synchronized fun rows(account: String, scope: EditScope, limit: Int = 200, offset: Int = 0): List<EditRow> = open(account) { false }.use { db ->
+        require(limit in 1..1000 && offset >= 0)
+        val out = arrayListOf<EditRow>(); var position=0
+        queryScope(db,scope) { c -> if(position++ >= offset && out.size < limit) out += EditRow(c.getLong(c.getColumnIndexOrThrow("msgId")),c.getString(c.getColumnIndexOrThrow("talker")),c.getLong(c.getColumnIndexOrThrow("createTime")),c.getInt(c.getColumnIndexOrThrow("type"))) }
+        out
+    }
+    @Synchronized fun preview(account: String, scope: EditScope, adjustment: TimeAdjustment, zone: String,
+        cancelled: () -> Boolean = { false }): TimeEditPreview = open(account,cancelled).use { db ->
+        val changes = arrayListOf<Change>()
+        queryScope(db,scope) { c ->
+            guard(account,cancelled)
+            val before = c.getLong(c.getColumnIndexOrThrow("createTime"))
+            changes += Change(c.getLong(c.getColumnIndexOrThrow("msgId")),c.getString(c.getColumnIndexOrThrow("talker")),before,adjustment.apply(before,zone),fingerprint(c))
+        }
+        require(changes.isNotEmpty()) { "No messages selected" }
+        val p = TimeEditPreview(UUID.randomUUID().toString(),account,scope.label,zone,changes.size,changes.count { it.before != it.after },
+            changes.take(8).map { TimePreviewRow(it.id,it.before,it.after) },changes.minOf { it.before },changes.maxOf { it.before },changes.minOf { it.after },changes.maxOf { it.after })
+        tickets.entries.removeAll { System.currentTimeMillis()-it.value.createdAt > 15*60000 }
+        while(tickets.size >= 4) tickets.remove(tickets.keys.first())
+        tickets[p.token] = Ticket(p,scalar(db,"SELECT revision FROM __wd_meta").toLong(),hub.revision.value,scope.copy(messageIds=scope.messageIds?.toSet()),changes.map { it.talker }.distinct().associateWith { summary(db,it) },changes,System.currentTimeMillis())
+        p
+    }
+    private fun operation(db: SQLiteDatabase, kind: String, label: String, zone: String): String {
+        val id = UUID.randomUUID().toString()
+        db.execSQL("INSERT INTO __wd_ops(id,kind,created,label,zone) VALUES(?,?,?,?,?)",arrayOf<Any?>(id,kind,System.currentTimeMillis(),label,zone))
+        return id
+    }
+    private fun change(db: SQLiteDatabase, op: String, row: Change) {
+        if(rowHash(db,row.id) != row.fingerprint) throw EditConflict("Message changed: ${row.id}")
+        db.compileStatement("UPDATE message SET createTime=? WHERE msgId=? AND createTime=? AND talker=?").use { s ->
+            s.bindLong(1,row.after); s.bindLong(2,row.id); s.bindLong(3,row.before); s.bindString(4,row.talker)
+            if(s.executeUpdateDelete() != 1) throw EditConflict("Message conflict: ${row.id}")
+        }
+        db.execSQL("INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash) VALUES(?,?,?,?,?,?,?)",arrayOf<Any?>(op,row.id,row.talker,row.before,row.after,row.fingerprint,rowHash(db,row.id)))
+    }
+    /** Only the proven conversation timestamp is adjusted. Proprietary flag/digest semantics stay untouched. */
+    private fun summary(db: SQLiteDatabase, talker: String): JsonObject? {
+        if(scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rconversation'") == "0") return null
+        val hasTime = db.rawQuery("PRAGMA table_info(rconversation)",null).use { c -> var found=false; while(c.moveToNext()) if(c.getString(1)=="conversationTime") found=true; found }
+        if(!hasTime) return null
+        return db.rawQuery("SELECT conversationTime FROM rconversation WHERE username=?",arrayOf(talker)).use { c ->
+            if(!c.moveToFirst()) null else buildJsonObject { put("conversationTime",if(c.isNull(0)) JsonNull else JsonPrimitive(c.getLong(0))) }
+        }
+    }
+    private fun syncSummaries(db: SQLiteDatabase, op: String, talkers: Set<String>) {
+        for(talker in talkers) {
+            val before = summary(db,talker) ?: continue
+            val last = scalar(db,"SELECT max(createTime) FROM message WHERE talker=?",arrayOf(talker)).toLong()
+            db.execSQL("UPDATE rconversation SET conversationTime=? WHERE username=?",arrayOf<Any?>(last,talker))
+            val after = summary(db,talker)!!
+            if(before != after) db.execSQL("INSERT INTO __wd_summary VALUES(?,?,?,?)",arrayOf(op,talker,before.toString(),after.toString()))
+        }
+    }
+    @Synchronized fun apply(preview: TimeEditPreview, cancelled: () -> Boolean = { false }): String {
+        val ticket = tickets.remove(preview.token) ?: error("Preview expired; create a new preview")
+        require(ticket.preview == preview && System.currentTimeMillis()-ticket.createdAt <= 15*60000) { "Preview mismatch or expired" }
+        check(ticket.epoch == hub.revision.value) { "Account context changed; refresh preview" }
+        require(preview.changed > 0) { "No timestamp changes" }
+        return open(preview.account,cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                if(scalar(db,"SELECT revision FROM __wd_meta").toLong() != ticket.revision) throw EditConflict("Draft revision changed")
+                var selectedCount=0
+                queryScope(db,ticket.scope) { selectedCount++ }
+                if(selectedCount != preview.count) throw EditConflict("Selection changed since preview")
+                for((talker,expected) in ticket.summaries) if(summary(db,talker) != expected) throw EditConflict("Conversation changed since preview")
+                val op = operation(db,"EDIT",preview.scope,preview.zone)
+                for(row in ticket.rows) { guard(preview.account,cancelled); check(hub.revision.value == ticket.epoch) { "Account context changed" }; if(row.before != row.after) change(db,op,row) else if(rowHash(db,row.id) != row.fingerprint) throw EditConflict("Unchanged row altered") }
+                syncSummaries(db,op,ticket.rows.mapTo(linkedSetOf()) { it.talker })
+                guard(preview.account,cancelled)
+                check(hub.revision.value == ticket.epoch) { "Account context changed" }
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful(); op
+            } finally { db.endTransaction() }
+        }
+    }
+    @Synchronized fun history(account: String): List<EditOperation> = open(account) { false }.use { db ->
+        db.rawQuery("SELECT o.id,o.kind,o.created,count(c.msgId),coalesce(sum(CASE WHEN c.reverted=0 THEN 1 ELSE 0 END),0) FROM __wd_ops o LEFT JOIN __wd_changes c ON o.id=c.op GROUP BY o.seq ORDER BY o.seq DESC",null).use { c ->
+            buildList { while(c.moveToNext()) add(EditOperation(c.getString(0),c.getString(1),c.getLong(2),c.getInt(3),c.getInt(4))) }
+        }
+    }
+    /** Restore a complete operation or selected messages. All conflicts roll the entire request back. */
+    @Synchronized fun restore(account: String, operationId: String? = null, ids: Set<Long>? = null,
+        cancelled: () -> Boolean = { false }): Int = open(account,cancelled).use { db ->
+        require(ids == null || ids.isNotEmpty())
+        val epoch=hub.revision.value
+        db.beginTransaction()
+        try {
+            val operations = db.rawQuery("SELECT id FROM __wd_ops WHERE kind='EDIT'"+(if(operationId != null) " AND id=?" else "")+" ORDER BY seq DESC",operationId?.let { arrayOf(it) }).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
+            var restored = 0
+            for(original in operations) {
+                val rows = db.rawQuery("SELECT msgId,talker,afterTime,beforeTime,afterHash FROM __wd_changes WHERE op=? AND reverted=0",arrayOf(original)).use { c ->
+                    buildList { while(c.moveToNext()) if(ids == null || c.getLong(0) in ids) add(Change(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4))) }
+                }
+                if(rows.isEmpty()) continue
+                db.rawQuery("SELECT username,afterJson FROM __wd_summary WHERE op=?",arrayOf(original)).use { c ->
+                    while(c.moveToNext()) if(summary(db,c.getString(0)) != Json.parseToJsonElement(c.getString(1)).jsonObject) throw EditConflict("Conversation timestamp changed")
+                }
+                val op = operation(db,"RESTORE",original,"")
+                for(row in rows) {
+                    guard(account,cancelled); check(hub.revision.value == epoch) { "Account context changed" }; change(db,op,row)
+                    db.execSQL("UPDATE __wd_changes SET reverted=1 WHERE op=? AND msgId=?",arrayOf<Any?>(original,row.id)); restored++
+                }
+                // Full-operation restores recover the original summary value, with a strict CAS.
+                if(ids == null) {
+                    db.rawQuery("SELECT username,beforeJson,afterJson FROM __wd_summary WHERE op=?",arrayOf(original)).use { c ->
+                        while(c.moveToNext()) {
+                            val talker=c.getString(0); val before=Json.parseToJsonElement(c.getString(1)).jsonObject; val after=Json.parseToJsonElement(c.getString(2)).jsonObject
+                            if(summary(db,talker) != after) throw EditConflict("Conversation timestamp changed")
+                            val value=before.getValue("conversationTime").let { if(it == JsonNull) null else it.jsonPrimitive.long }
+                            db.execSQL("UPDATE rconversation SET conversationTime=? WHERE username=?",arrayOf<Any?>(value,talker))
+                            db.execSQL("INSERT INTO __wd_summary VALUES(?,?,?,?)",arrayOf(op,talker,after.toString(),before.toString()))
+                        }
+                    }
+                } else {
+                    syncSummaries(db,op,rows.mapTo(linkedSetOf()) { it.talker })
+                    for(talker in rows.mapTo(linkedSetOf()) { it.talker }) summary(db,talker)?.let {
+                        db.execSQL("UPDATE __wd_summary SET afterJson=? WHERE op=? AND username=?",arrayOf(it.toString(),original,talker))
+                    }
+                }
+            }
+            require(restored > 0) { "No active edits to restore" }
+            guard(account,cancelled)
+            check(hub.revision.value == epoch) { "Account context changed" }
+            db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+            db.setTransactionSuccessful(); tickets.clear(); restored
+        } finally { db.endTransaction() }
+    }
+    /** Current draft revision; creates the draft from the verified baseline when missing. */
+    @Synchronized fun revision(account: String): Long = open(account) { false }.use { db ->
+        scalar(db, "SELECT revision FROM __wd_meta").toLong()
+    }
+
+    /** True when at least one EDIT operation still has unrestored changes. */
+    @Synchronized fun hasUnrestoredEdits(account: String): Boolean =
+        history(account).any { it.kind == "EDIT" && it.remaining > 0 }
+
+    /** Serializes artifact capture against preview/apply/restore. All outputs remain derived files. */
+    @Synchronized fun exportEncryptedArtifact(account: String, cancelled: () -> Boolean = { false },
+        progress: (String, Long, Long) -> Unit = { _, _, _ -> }): DraftArtifact =
+        open(account,cancelled).use { db -> DraftArtifactBuilder(hub).build(account,db,draft(account),cancelled,progress) }
+
+    /** Explicit access to the derived artifact for verification/export; not a live source path. */
+    fun draftFile(account: String): File = draft(account)
+}
+
+/** Result of a live write-back or of building an offline install package. */
+data class LiveWriteResult(
+    val directory: File,
+    val sha256: String,
+    val revision: Long,
+    val messages: Long,
+    val remoteDir: String,
+    /** Backup suffix used for the live files; empty for offline packages. */
+    val stamp: String,
+    /** True when the local snapshot was re-captured and re-decrypted after installing. */
+    val refreshed: Boolean,
+    val offline: Boolean,
+)
+
+/**
+ * Writes the verified draft artifact back to the live WeChat database.
+ *
+ * The edited database is first built and round-trip verified by
+ * [DraftArtifactBuilder]. It is then pushed to a staging file next to the
+ * live database; the install script force-stops WeChat, backs up the current
+ * db/wal/shm as `.wedeep-<stamp>`, installs the new file, restores the
+ * original owner/mode/label and verifies the SHA-256. Any mismatch rolls
+ * the backup back before reporting failure.
+ */
+class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorRepository) {
+    val enabled: Boolean = true
+    private val ws get() = hub.workspace
+
+    private fun q(value: String) = "'" + value.replace("'", "'\\''") + "'"
+
+    private fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+
+    private fun sha256(file: File, cancelled: () -> Boolean): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                check(!cancelled() && !Thread.currentThread().isInterrupted) { "Write-back cancelled" }
+                val n = input.read(buffer)
+                if (n < 0) break
+                md.update(buffer, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
+    private fun guard(account: String, cancelled: () -> Boolean) {
+        check(!cancelled() && !Thread.currentThread().isInterrupted) { "Write-back cancelled" }
+        check(hub.current.value == account && !hub.prepareState.value.running) { "Account changed or preparation running" }
+    }
+
+    private fun remoteDir(account: String): String {
+        val fromRoot = runCatching { hub.root.accountDir(account) }.getOrNull()
+        if (!fromRoot.isNullOrBlank()) return fromRoot
+        val meta = ws.readMeta(account)
+        val base = meta?.sourceRoot.orEmpty()
+        require(base.isNotBlank() && meta?.accountHash?.isNotBlank() == true) { "缺少这个账号的微信目录" }
+        return "$base/MicroMsg/${meta.accountHash}"
+    }
+
+    /** Builds a verified offline install package (EnMicroMsg.db + install.sh) from the current draft. */
+    fun createPackage(
+        account: String,
+        cancelled: () -> Boolean = { false },
+        progress: (String, Long, Long) -> Unit = { _, _, _ -> },
+    ): LiveWriteResult {
+        guard(account, cancelled)
+        val artifact = repo.exportEncryptedArtifact(account, cancelled, progress)
+        guard(account, cancelled)
+        val dir = File(ws.dir(account), "editing/live/${stamp()}-${UUID.randomUUID().toString().take(8)}")
+            .apply { check(mkdirs() || isDirectory) }
+        try {
+            val target = File(dir, "EnMicroMsg.db")
+            artifact.encrypted.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        guard(account, cancelled)
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                    }
+                    output.fd.sync()
+                }
+            }
+            val sha = sha256(target, cancelled)
+            check(sha == sha256(artifact.encrypted, cancelled)) { "安装包复制校验不一致，已停止" }
+            val remote = remoteDir(account)
+            File(dir, "install.sh").writeText(offlineInstallScript(remote, sha))
+            val manifest = buildJsonObject {
+                put("status", "READY_OFFLINE")
+                put("live_writeback", false)
+                put("sha256", sha)
+                put("revision", artifact.revision)
+                put("messages", artifact.messages)
+                put("remote_dir", remote)
+                put("artifact", artifact.directory.name)
+            }
+            File(dir, "manifest.json").writeText(manifest.toString() + "\n")
+            File(dir, "manifest.txt").writeText(
+                "database=EnMicroMsg.db\ninstall=install.sh\nmode=whole-file-reencrypted\n" +
+                    "usage=root: copy this folder to the device, then sh install.sh\n" +
+                    "usage=import: replace EnMicroMsg.db inside the account folder of the import package\n")
+            return LiveWriteResult(dir, sha, artifact.revision, artifact.messages, remote, "", false, true)
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
+    }
+
+    /** Installs the edited database into the live WeChat directory and refreshes the local snapshot. */
+    fun install(
+        account: String,
+        cancelled: () -> Boolean = { false },
+        progress: (String, Long, Long) -> Unit = { _, _, _ -> },
+    ): LiveWriteResult {
+        guard(account, cancelled)
+        val meta = checkNotNull(ws.readMeta(account)) { "缺少这个账号的解密参数" }
+        check(meta.source == Source.Root.name) { "这个账号不是通过 root 读取的，无法直接写入微信" }
+        check(repo.hasUnrestoredEdits(account)) { "没有待写入的改动" }
+        val identity = runCatching { hub.root.identity(account) }.getOrElse { error("无法通过 root 访问微信目录") }
+        if (meta.accountHash.isNotBlank()) check(meta.accountHash == identity.accountHash) { "账号目录不一致，已停止" }
+        if (meta.androidUserId != 0) check(meta.androidUserId == identity.androidUserId) { "安卓用户不一致，已停止" }
+        check(identity.packageName == "com.tencent.mm")
+        val pkg = createPackage(account, cancelled, progress)
+        guard(account, cancelled)
+        val stamp = stamp()
+        val staged = "${pkg.remoteDir}/EnMicroMsg.db.wedeep-$stamp.new"
+        progress("PUSHING", 0, 1)
+        check(hub.root.push(File(pkg.directory, "EnMicroMsg.db"), staged)) { "推送编辑后的数据库失败" }
+        progress("INSTALLING", 0, 1)
+        val (code, out) = hub.root.exec(directInstallScript(pkg.remoteDir, stamp, pkg.sha256, identity.androidUserId))
+        check(code == 0 && out.contains("WEDEEP_INSTALLED")) { "写入微信失败：${out.take(300)}" }
+        runCatching {
+            val manifest = buildJsonObject {
+                put("status", "INSTALLED")
+                put("live_writeback", true)
+                put("sha256", pkg.sha256)
+                put("revision", pkg.revision)
+                put("messages", pkg.messages)
+                put("remote_dir", pkg.remoteDir)
+                put("stamp", stamp)
+                put("backup", "EnMicroMsg.db.wedeep-$stamp")
+            }
+            File(pkg.directory, "manifest.json").writeText(manifest.toString() + "\n")
+        }
+        var refreshed = false
+        try {
+            progress("REFRESHING", 0, 1)
+            val captured = SnapshotBackup(hub.root, ws).capture(account, cancelled) { phase, done, total ->
+                progress(phase, done.toLong(), total.toLong())
+            }
+            check(captured) { "本地快照刷新失败" }
+            val result = runBlocking { hub.service.prepare(account, force = true, cancelled = cancelled) }
+            check(result is PrepareResult.Ready) { "本地解密刷新失败" }
+            refreshed = true
+            // The draft was written back; drop it so the editor restarts from the refreshed baseline.
+            File(ws.dir(account), "editing/draft.db").delete()
+            File(ws.dir(account), "editing/draft.db-journal").delete()
+            File(ws.dir(account), "editing/draft.db-wal").delete()
+            File(ws.dir(account), "editing/draft.db-shm").delete()
+        } catch (e: Exception) {
+            if (cancelled() || e is java.util.concurrent.CancellationException) throw e
+            // The live database is installed and verified; the local snapshot can be refreshed by re-reading the account.
+        } finally {
+            hub.invalidate()
+        }
+        return pkg.copy(stamp = stamp, refreshed = refreshed, offline = false)
+    }
+
+    /** Root script that installs the staged file with backup, verification and rollback. */
+    private fun directInstallScript(dir: String, stamp: String, expectedSha: String, userId: Int): String {
+        val sb = StringBuilder()
+        sb.append("D=").append(q(dir)).append('\n')
+        sb.append("STAMP=").append(q(stamp)).append('\n')
+        sb.append("EXPECTED=").append(q(expectedSha)).append('\n')
+        sb.append("am force-stop --user ").append(userId).append(" com.tencent.mm 2>/dev/null || am force-stop com.tencent.mm 2>/dev/null || true\n")
+        sb.append("sleep 2\n")
+        sb.append("if ps -A -o NAME= 2>/dev/null | grep -Eq '^com\\.tencent\\.mm(:|${'$'})'; then echo WEDEEP_STILL_RUNNING; exit 7; fi\n")
+        sb.append("[ -f \"${'$'}D/EnMicroMsg.db\" ] || { echo WEDEEP_NO_LIVE_DB; exit 8; }\n")
+        sb.append("OWNER=${'$'}(stat -c %u:%g \"${'$'}D/EnMicroMsg.db\")\n")
+        sb.append("MODE=${'$'}(stat -c %a \"${'$'}D/EnMicroMsg.db\")\n")
+        sb.append("STAGED=\"${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP.new\"\n")
+        sb.append("[ -f \"${'$'}STAGED\" ] || { echo WEDEEP_STAGE_MISSING; exit 8; }\n")
+        sb.append("STAGED_SHA=${'$'}(sha256sum \"${'$'}STAGED\" | cut -d' ' -f1)\n")
+        sb.append("[ \"${'$'}STAGED_SHA\" = \"${'$'}EXPECTED\" ] || { echo WEDEEP_STAGE_HASH_MISMATCH; rm -f \"${'$'}STAGED\"; exit 8; }\n")
+        sb.append("for F in EnMicroMsg.db EnMicroMsg.db-wal EnMicroMsg.db-shm; do if [ -f \"${'$'}D/${'$'}F\" ]; then cp -af \"${'$'}D/${'$'}F\" \"${'$'}D/${'$'}F.wedeep-${'$'}STAMP\"; fi; done\n")
+        sb.append("rollback() { echo WEDEEP_ROLLBACK; if [ -f \"${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db\"; fi; if [ -f \"${'$'}D/EnMicroMsg.db-wal.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db-wal.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db-wal\"; else rm -f \"${'$'}D/EnMicroMsg.db-wal\"; fi; if [ -f \"${'$'}D/EnMicroMsg.db-shm.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db-shm.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db-shm\"; else rm -f \"${'$'}D/EnMicroMsg.db-shm\"; fi; rm -f \"${'$'}D/EnMicroMsg.db-journal\"; chown \"${'$'}OWNER\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; chmod \"${'$'}MODE\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; restorecon \"${'$'}D/EnMicroMsg.db\" >/dev/null 2>&1 || true; }\n")
+        sb.append("OK=1\n")
+        sb.append("cat \"${'$'}STAGED\" > \"${'$'}D/EnMicroMsg.db\" || OK=0\n")
+        sb.append("if [ \"${'$'}OK\" = 1 ]; then rm -f \"${'$'}D/EnMicroMsg.db-wal\" \"${'$'}D/EnMicroMsg.db-shm\" \"${'$'}D/EnMicroMsg.db-journal\"; chown \"${'$'}OWNER\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; chmod \"${'$'}MODE\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; restorecon \"${'$'}D/EnMicroMsg.db\" >/dev/null 2>&1 || true; fi\n")
+        sb.append("ACTUAL=\"\"\n")
+        sb.append("if [ \"${'$'}OK\" = 1 ]; then ACTUAL=${'$'}(sha256sum \"${'$'}D/EnMicroMsg.db\" | cut -d' ' -f1); fi\n")
+        sb.append("if [ \"${'$'}ACTUAL\" != \"${'$'}EXPECTED\" ]; then rollback; echo WEDEEP_FAILED; exit 10; fi\n")
+        sb.append("rm -f \"${'$'}STAGED\"\n")
+        sb.append("echo WEDEEP_INSTALLED\n")
+        sb.append("echo \"backup=${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP\"\n")
+        return sb.toString()
+    }
+
+    /** Standalone root installer shipped in the folder next to the edited database, as in the reference build. */
+    private fun offlineInstallScript(dir: String, sha: String): String {
+        val sb = StringBuilder()
+        sb.append("#!/system/bin/sh\n# WeDeep: install the edited WeChat database.\n# Run as root on the device: sh install.sh\nset -e\nPKG=com.tencent.mm\n")
+        sb.append("DIR=").append(q(dir)).append('\n')
+        sb.append("EXPECTED=").append(q(sha)).append('\n')
+        sb.append("NEW=\"${'$'}(dirname \"${'$'}0\")/EnMicroMsg.db\"\n")
+        sb.append("AM=am\n\necho \"stopping ${'$'}PKG\"\n${'$'}AM force-stop ${'$'}PKG || true\nsleep 2\n\n")
+        sb.append("echo \"checking\"\n[ -f \"${'$'}NEW\" ]\n[ \"${'$'}(sha256sum \"${'$'}NEW\" | cut -d' ' -f1)\" = \"${'$'}EXPECTED\" ]\n\n")
+        sb.append("echo \"backing up\"\nif [ -f \"${'$'}DIR/EnMicroMsg.db\" ]; then\n  cp -af \"${'$'}DIR/EnMicroMsg.db\" \"${'$'}DIR/EnMicroMsg.db.wedeep-backup\"\nfi\n\n")
+        sb.append("echo \"installing\"\ncat \"${'$'}NEW\" > \"${'$'}DIR/EnMicroMsg.db\"\nrm -f \"${'$'}DIR/EnMicroMsg.db-wal\" \"${'$'}DIR/EnMicroMsg.db-shm\" \"${'$'}DIR/EnMicroMsg.db-journal\"\n\n")
+        sb.append("echo \"labels\"\nchown ${'$'}(stat -c %u:%g \"${'$'}DIR\") \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\nchmod 600 \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\nrestorecon \"${'$'}DIR/EnMicroMsg.db\" 2>/dev/null || true\n\n")
+        sb.append("echo \"media files\"\nMEDIA=\"${'$'}(dirname \"${'$'}0\")/media\"\nif [ -d \"${'$'}MEDIA\" ]; then\n  OWNER=${'$'}(stat -c %u:%g \"${'$'}DIR\")\n  for TOP in \"${'$'}MEDIA\"/*; do\n    [ -d \"${'$'}TOP\" ] || continue\n    NAME=${'$'}(basename \"${'$'}TOP\")\n    mkdir -p \"${'$'}DIR/${'$'}NAME\"\n    cp -rf \"${'$'}TOP/.\" \"${'$'}DIR/${'$'}NAME/\"\n    chown -R \"${'$'}OWNER\" \"${'$'}DIR/${'$'}NAME\" 2>/dev/null || true\n    restorecon -R \"${'$'}DIR/${'$'}NAME\" 2>/dev/null || true\n  done\nfi\n\n")
+        sb.append("[ \"${'$'}(sha256sum \"${'$'}DIR/EnMicroMsg.db\" | cut -d' ' -f1)\" = \"${'$'}EXPECTED\" ]\n\necho done\n")
+        return sb.toString()
+    }
+}
