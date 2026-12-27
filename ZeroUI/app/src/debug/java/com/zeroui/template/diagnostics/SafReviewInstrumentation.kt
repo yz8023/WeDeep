@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityNodeInfo
@@ -27,7 +28,7 @@ class SafReviewInstrumentation : Instrumentation() {
         groups=arguments?.getString("groups")=="true"; start()
     }
     private fun descendants(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo> = buildList { add(n); for(i in 0 until n.childCount) n.getChild(i)?.let { addAll(descendants(it)) } }
-    private fun nodes():List<AccessibilityNodeInfo> = uiAutomation.windowsOnAllDisplays.get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString() in setOf("app.wedeep.test",picker,"com.android.documentsui","com.coloros.filemanager") }?.let(::descendants).orEmpty() }
+    private fun nodes():List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString() in setOf("app.wedeep.test",picker,"com.android.documentsui","com.coloros.filemanager") }?.let(::descendants).orEmpty() }
     private fun label(n:AccessibilityNodeInfo)=n.text?.toString().orEmpty()+n.contentDescription?.toString().orEmpty()
     private fun waitFor(name:String, predicate:()->Boolean) { val end=SystemClock.elapsedRealtime()+20000; while(SystemClock.elapsedRealtime()<end) { if(predicate()) { checks+=name; return }; Thread.sleep(150) }; error("UI_TIMEOUT:$name") }
     private fun touch(n:AccessibilityNodeInfo) {
@@ -51,7 +52,7 @@ class SafReviewInstrumentation : Instrumentation() {
             require(display>0)
             val info=uiAutomation.serviceInfo; info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS; info.packageNames=null; uiAutomation.serviceInfo=info
             if(mode=="inspect") {
-                val windows=uiAutomation.windowsOnAllDisplays.get(display).orEmpty()
+                val windows=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty()
                 File(ws.base,"saf-window-inspect.json").writeText(buildJsonArray { windows.forEach { w -> add(buildJsonObject { put("window",w.id); put("type",w.type); put("title",w.title?.toString().orEmpty()); put("rootPackage",w.root?.packageName?.toString().orEmpty()); put("labels",JsonArray(w.root?.let(::descendants).orEmpty().map { JsonPrimitive(label(it)) })) }) } }.toString())
                 result.putString("result","SAF_INSPECTED"); finish(Activity.RESULT_OK,result); return
             }
@@ -65,7 +66,8 @@ class SafReviewInstrumentation : Instrumentation() {
             val fields=listOf(ContactField.REMARK,ContactField.ID,ContactField.NICKNAME,ContactField.WECHAT_ID,ContactField.ADDED_AT,ContactField.REAL_NAME_SUFFIX)
             val template=File(ws.dir(id),"export-templates/${if(groups) "groups" else "contacts"}.json").apply { parentFile!!.mkdirs() }
             template.writeText(buildJsonObject { put("fields",JsonArray(fields.map { JsonPrimitive(it.name) })); put("format",format.name); put("txt_header",true) }.toString())
-            targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","export").putExtra("saf_fixture_root",mode=="save" || mode=="save_probe").putExtra("account",id).putExtra("groups",groups),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","export").putExtra("saf_fixture_root",mode=="save" || mode=="save_probe").putExtra("account",id).putExtra("groups",groups)
+            if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
             waitFor("synthetic_export_loaded") { nodes().any { label(it).contains("共 ${if(groups) 2 else 3} 条") } }
             reach("当前顺序：备注 → wxid / chatroom → 昵称 → 微信号 → 添加时间 → 实名尾字")
             checks+="custom_field_order_loaded"
@@ -124,7 +126,7 @@ class SafReviewInstrumentation : Instrumentation() {
             if(mode!="probe" && mode!="save_probe") ws.deleteAccount(id)
             finish(Activity.RESULT_OK,result)
         } catch(e:Exception) {
-            report.writeText(buildJsonObject { put("status","FAIL"); put("error","${e.javaClass.simpleName}:${e.message}"); put("checks",JsonArray(checks.map(::JsonPrimitive))); put("labels",JsonArray(nodes().map { JsonPrimitive(label(it)) })); put("fixture",id); put("resolved_picker",picker); put("window_packages",JsonArray(uiAutomation.windowsOnAllDisplays.get(display).orEmpty().map { JsonPrimitive("${it.id}:${it.title}:${it.root?.packageName}") })) }.toString())
+            report.writeText(buildJsonObject { put("status","FAIL"); put("error","${e.javaClass.simpleName}:${e.message}"); put("checks",JsonArray(checks.map(::JsonPrimitive))); put("labels",JsonArray(nodes().map { JsonPrimitive(label(it)) })); put("fixture",id); put("resolved_picker",picker); put("window_packages",JsonArray((if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().map { JsonPrimitive("${it.id}:${it.title}:${it.root?.packageName}") })) }.toString())
             hub.select(old); result.putString("error",e.toString()); finish(Activity.RESULT_CANCELED,result)
         }
     }

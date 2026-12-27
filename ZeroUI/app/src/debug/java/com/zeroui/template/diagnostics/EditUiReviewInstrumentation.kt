@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,7 +22,7 @@ class EditUiReviewInstrumentation : Instrumentation() {
     private val checks=mutableListOf<String>()
     override fun onCreate(arguments: Bundle?) { display=arguments?.getString("display")?.toIntOrNull() ?: 0; start() }
     private fun descendants(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList { add(n); for(i in 0 until n.childCount) n.getChild(i)?.let { addAll(descendants(it)) } }
-    private fun nodes(): List<AccessibilityNodeInfo> = uiAutomation.windowsOnAllDisplays.get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString()=="app.wedeep.test" }?.let(::descendants).orEmpty() }
+    private fun nodes(): List<AccessibilityNodeInfo> = (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { it.root?.takeIf { n -> n.packageName?.toString()=="app.wedeep.test" }?.let(::descendants).orEmpty() }
     private fun label(n: AccessibilityNodeInfo)=n.text?.toString().orEmpty()+n.contentDescription?.toString().orEmpty()
     private fun waitFor(name: String, condition: () -> Boolean) {
         val end=SystemClock.elapsedRealtime()+20000
@@ -63,7 +64,8 @@ class EditUiReviewInstrumentation : Instrumentation() {
                 d.execSQL("INSERT INTO message VALUES(2,1,2000,'fixture','synthetic only')")
             }
             hub.workspace.writeMeta(AccountMeta(id,decryptedAt=1,messageCount=2))
-            targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","edit").putExtra("account",id).putExtra("talker","fixture"),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","edit").putExtra("account",id).putExtra("talker","fixture")
+            if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
             waitFor("editor_loaded") { nodes().any { label(it).contains("副本就绪") } }
             // A rendered ready label can precede the final layout/input-ready frame.
             // Retry only this idempotent mode selection, observing the requested state.

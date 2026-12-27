@@ -6,6 +6,7 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityNodeInfo
@@ -17,7 +18,7 @@ class MediaJumpReviewInstrumentation:Instrumentation() {
  private var display=0
  override fun onCreate(arguments:Bundle?){display=arguments?.getString("display")?.toIntOrNull() ?: 0;start()}
  private fun descendants(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo> = buildList {add(n);for(i in 0 until n.childCount)n.getChild(i)?.let{addAll(descendants(it))}}
- private fun nodes()=uiAutomation.windowsOnAllDisplays.get(display).orEmpty().flatMap {it.root?.takeIf {r->r.packageName?.toString()=="app.wedeep.test"}?.let(::descendants).orEmpty()}
+ private fun nodes()=(if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap {it.root?.takeIf {r->r.packageName?.toString()=="app.wedeep.test"}?.let(::descendants).orEmpty()}
  private fun waitUntil(check:()->Boolean){val end=SystemClock.elapsedRealtime()+20000;while(SystemClock.elapsedRealtime()<end){if(check())return;Thread.sleep(200)};error("UI wait timeout")}
  override fun onStart(){
   val hub=(targetContext.applicationContext as ZeroApp).container.wechat;val ws=hub.workspace;val old=hub.current.value
@@ -37,7 +38,8 @@ class MediaJumpReviewInstrumentation:Instrumentation() {
    ws.writeMeta(AccountMeta(id,decryptedAt=1,messageCount=4));hub.select(id)
    for(expected in listOf(3L,2L)) {
     jump.delete()
-    targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","media:fixture-media").putExtra("talker","fixture-media").putExtra("account",id),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+    val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","media:fixture-media").putExtra("talker","fixture-media").putExtra("account",id)
+    if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
     var tile:AccessibilityNodeInfo?=null
     waitUntil {val candidates=nodes().filter {it.actionList.any {a->a.id==AccessibilityNodeInfo.ACTION_LONG_CLICK && a.label?.toString()=="跳转到聊天中的此消息"}};tile=candidates.getOrNull(if(expected==3L)0 else 1);tile!=null}
     val bounds=Rect();tile!!.getBoundsInScreen(bounds);check(!bounds.isEmpty)

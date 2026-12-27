@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Build
 import com.zeroui.template.ZeroApp
 import com.zeroui.template.wechat.*
 import app.wedeep.core.model.TimeAdjustment
@@ -27,7 +28,8 @@ class ArtifactReviewInstrumentation : Instrumentation() {
         fun cloneRaw(source:File,target:File) { target.parentFile!!.mkdirs(); source.copyTo(target) }
         try {
             require(display>0)
-            targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification"),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification")
+            if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
             Thread.sleep(500)
             val sources=if(real) listOf(ws.accounts().first { !it.startsWith("edit_") && !it.startsWith("saf_") && ws.readMeta(it)?.decryptedAt?.let { t -> t>0 }==true && ws.plain(it).length()>10000000 }) else listOf("compat1_1024","compat3_4096")
             for(source in sources) {

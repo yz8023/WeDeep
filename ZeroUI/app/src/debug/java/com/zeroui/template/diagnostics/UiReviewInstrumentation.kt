@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,7 +22,7 @@ class UiReviewInstrumentation : Instrumentation() {
         for(i in 0 until node.childCount) node.getChild(i)?.let { addAll(descendants(it)) }
     }
     private fun nodes(display: Int): List<AccessibilityNodeInfo> =
-        uiAutomation.windowsOnAllDisplays.get(display).orEmpty().flatMap { window ->
+        (if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) uiAutomation.windowsOnAllDisplays else listOf(uiAutomation.windows)).get(display).orEmpty().flatMap { window ->
             window.root?.takeIf { it.packageName?.toString() == "app.wedeep.test" }?.let(::descendants).orEmpty()
         }
     private fun waitFor(display: Int,description: String,predicate: (List<AccessibilityNodeInfo>) -> Boolean) {
@@ -44,8 +45,9 @@ class UiReviewInstrumentation : Instrumentation() {
         error("CLICK_FAILED:$text")
     }
     private fun launch(page: String,groups: Boolean,display: Int) {
-        targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            .putExtra("page",page).putExtra("groups",groups),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("page",page).putExtra("groups",groups)
+        if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
     }
     override fun onStart() {
         val result = Bundle()

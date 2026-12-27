@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Build
 import app.wedeep.core.model.TimeAdjustment
 import com.zeroui.template.ZeroApp
 import com.zeroui.template.wechat.*
@@ -42,7 +43,8 @@ class RealEditReviewInstrumentation : Instrumentation() {
         fun stage(value: String) { File(ws.base,"edit-real-review.state").writeText(value+"\n") }
         try {
             require(display>0) { "Explicit virtual display required" }
-            targetContext.startActivity(android.content.Intent(targetContext,ReviewActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification"),android.app.ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=android.content.Intent(targetContext,ReviewActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification")
+            if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,android.app.ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
             stage("STARTED"); Thread.sleep(700)
             val source=ws.accounts().first { !it.startsWith("edit_") && ws.readMeta(it)?.decryptedAt?.let { t -> t>0 }==true && ws.plain(it).isFile }
             val input=ws.plain(source); stage("SOURCE_HASH"); val sourceHash=hash(input)

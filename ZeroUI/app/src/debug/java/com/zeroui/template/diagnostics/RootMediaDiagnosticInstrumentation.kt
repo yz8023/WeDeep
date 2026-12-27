@@ -2,6 +2,7 @@ package com.zeroui.template.diagnostics
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
+import android.os.Build
 import android.database.sqlite.SQLiteDatabase
 import com.zeroui.template.ZeroApp
 import java.io.File
@@ -12,7 +13,8 @@ class RootMediaDiagnosticInstrumentation:Instrumentation() {
  override fun onStart() {
   val hub=(targetContext.applicationContext as ZeroApp).container.wechat;val ws=hub.workspace
   if(display>0) {
-   targetContext.startActivity(android.content.Intent(targetContext,ReviewActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification"),android.app.ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+   val launchIntent=android.content.Intent(targetContext,ReviewActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification")
+   if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,android.app.ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
    Thread.sleep(500)
   }
   val checks=mutableListOf<JsonObject>()

@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Build
 import com.zeroui.template.ZeroApp
 import com.zeroui.template.wechat.*
 import app.wedeep.core.model.TimeAdjustment
@@ -50,7 +51,8 @@ class ArtifactFaultInstrumentation : Instrumentation() {
         }
         try {
             require(display>0)
-            targetContext.startActivity(Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification"),ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            val launchIntent=Intent(targetContext,ReviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("page","verification")
+            if (Build.VERSION.SDK_INT>=Build.VERSION_CODES.O) targetContext.startActivity(launchIntent,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle()) else targetContext.startActivity(launchIntent)
             Thread.sleep(500)
             val id=fixture()
             for(target in listOf("SOURCE_TABLES","COPYING","SANITIZING","VERIFY_TABLES","ENCRYPTING","ROUNDTRIP")) {
