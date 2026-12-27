@@ -51,7 +51,7 @@ class XlsxStreamTest {
         ExportWriter.txtMessage(sb, ExportMessage(1, 1, 1, true, 1_700_000_000_000L, "", Kind.Text, "多行\n内容"))
         ExportWriter.txtMessage(sb, ExportMessage(2, 2, 3, false, 1_700_000_001_000L, "张三", Kind.Image, "[图片]", "../media/2.jpg"))
         val lines = sb.toString().trimEnd('\n').split('\n')
-        assertEquals("embedded newline must not split a message", 3, lines.size)
+        assertEquals("two messages, embedded newline must not add a line", 2, lines.size)
         assertTrue(lines[0].endsWith(": 多行 内容"))
         assertTrue(lines[1].contains("张三: [图片] [../media/2.jpg]"))
     }
