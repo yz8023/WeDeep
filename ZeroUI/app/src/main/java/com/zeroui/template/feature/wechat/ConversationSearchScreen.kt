@@ -110,7 +110,8 @@ class ConversationSearchViewModel(private val hub: WeChatHub, private val talker
 @Composable
 fun ConversationSearchScreen(talker: String, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
     val hub = LocalHub.current
-    val vm = appViewModel(key = "conv-search-${hub.current.value}-$talker") { ConversationSearchViewModel(hub, talker) }
+    val account = remember { hub.current.value }
+    val vm = appViewModel(key = "conv-search-$account-$talker") { ConversationSearchViewModel(hub, talker) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val itemModifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
 

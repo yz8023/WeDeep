@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,9 +123,11 @@ fun GroupMembersScreen(talker: String, onBack: () -> Unit) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var initialized by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("") }
-    if (!initialized && !ui.loading) {
-        selected = ui.members.mapTo(linkedSetOf()) { it.username }
-        initialized = true
+    LaunchedEffect(ui.loading) {
+        if (!ui.loading && !initialized) {
+            selected = ui.members.mapTo(linkedSetOf()) { it.username }
+            initialized = true
+        }
     }
     val visible = remember(ui.members, filter) {
         ui.members.filter { m ->
