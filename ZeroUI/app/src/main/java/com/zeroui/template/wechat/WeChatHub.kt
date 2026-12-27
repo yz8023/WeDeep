@@ -29,8 +29,8 @@ class WeChatHub(context: Context) {
     val exporter = Exporter(appContext, media)
     val editorRepo: ChatEditorRepository by lazy { ChatEditorRepository(this) }
     val liveWriter: LiveWriter by lazy { LiveWriter(this, editorRepo) }
-    fun startRootBackup(accounts: List<String>) = DataTaskService.start(appContext, accounts)
-    fun cancelRootBackup() = DataTaskService.cancel(appContext)
+    fun startRootRead(accounts: List<String>) = DataTaskService.start(appContext, accounts)
+    fun cancelRootRead() = DataTaskService.cancel(appContext)
     fun importer() = ImportChannel(appContext.contentResolver, workspace)
 
     private val _current = MutableStateFlow(initialAccount())

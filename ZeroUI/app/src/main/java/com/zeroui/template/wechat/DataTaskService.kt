@@ -46,7 +46,7 @@ class DataTaskService : Service() {
         if (job?.isActive == true) return START_NOT_STICKY
         val accounts = intent?.getStringArrayListExtra("accounts")?.distinct().orEmpty()
         if (accounts.isEmpty()) { stopSelf(); return START_NOT_STICKY }
-        startForeground(NOTIFICATION, notification("正在创建一致性备份"))
+        startForeground(NOTIFICATION, notification("正在通过 Root 读取微信数据"))
         cancelled = false
         state.value = DataTaskState(running = true, total = accounts.size)
         val hub = (application as ZeroApp).container.wechat
@@ -58,23 +58,46 @@ class DataTaskService : Service() {
                 java.io.RandomAccessFile(lockFile, "rw").use { lock ->
                     lock.channel.tryLock().use { held ->
                         check(held != null) { "Task already running" }
-                        // A prior nonterminal journal belongs to a dead previous task under this same lock.
-                        hub.workspace.backupRoot.listFiles().orEmpty().flatMap { it.listFiles().orEmpty().toList() }.forEach { backup ->
-                            val f = File(backup, "STATE")
-                            if (f.isFile && f.readText().trim() !in listOf("COMPLETE", "CANCELLED", "INTERRUPTED") && !f.readText().startsWith("FAILED:")) f.writeText("INTERRUPTED\n")
-                        }
-                        for ((index, id) in accounts.withIndex()) {
+                        val ws = hub.workspace
+                        val preExisting = ws.accounts().toSet()
+                        // Mirror the reference build: pull the small credential
+                        // files for every discovered account, keep the account
+                        // the credentials resolve to (all of them when none
+                        // resolves), then stream only the selected databases.
+                        for (id in accounts) {
                             if (cancelled) break
-                            hub.root.pullCredentials(id, hub.workspace)
-                            val backup = SnapshotBackup(hub.root, hub.workspace)
-                            val ok = backup.capture(id, { cancelled }) { phase, count, total ->
-                                state.value = DataTaskState(true, index, accounts.size, phase, count, total, failures.toList())
-                                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("${index + 1}/${accounts.size} · $phase"))
+                            state.value = DataTaskState(true, done, accounts.size, "拉取账号凭据", 0, 0, failures.toList())
+                            runCatching { hub.root.pullCredentialsFiles(id, ws) }
+                        }
+                        val matched = accounts.filter { hub.root.credentialsMatch(it, ws) }
+                        val selected = matched.ifEmpty { accounts }
+                        for (id in accounts - selected.toSet()) {
+                            if (id !in preExisting) runCatching { ws.deleteAccount(id) }
+                        }
+                        for ((index, id) in selected.withIndex()) {
+                            if (cancelled) break
+                            state.value = DataTaskState(true, index, selected.size, "拷贝数据库", 0, 0, failures.toList())
+                            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("拷贝数据库 ${index + 1}/${selected.size}"))
+                            val pulled = runCatching { hub.root.pullDatabaseDirect(id, ws) }.getOrDefault(false)
+                            if (!pulled || cancelled) {
+                                if (id !in preExisting) runCatching { ws.deleteAccount(id) }
+                                if (!cancelled) failures += "PULL_FAILED"
+                                continue
                             }
-                            if (ok && !cancelled) {
-                                val result = hub.service.prepare(id, force = true, cancelled = { cancelled })
-                                if (result is PrepareResult.Ready) done++ else failures += (result as PrepareResult.Failed).reason.name
-                            } else failures += backup.lastFailure.ifBlank { "SNAPSHOT_FAILED" }
+                            var lastPhase = ""
+                            val result = hub.service.prepare(id, force = true, cancelled = { cancelled }) { progress ->
+                                val label = when (progress.phase) {
+                                    PrepareProgress.Phase.Probing -> "校验密钥"
+                                    PrepareProgress.Phase.Decrypting -> "解密数据库"
+                                    PrepareProgress.Phase.Indexing -> "建立索引"
+                                }
+                                state.value = DataTaskState(true, index, selected.size, label, 0, 0, failures.toList())
+                                if (label != lastPhase) {
+                                    lastPhase = label
+                                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("$label ${index + 1}/${selected.size}"))
+                                }
+                            }
+                            if (result is PrepareResult.Ready) done++ else failures += (result as PrepareResult.Failed).reason.name
                         }
                     }
                 }

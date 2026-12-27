@@ -5,7 +5,6 @@ import app.wedeep.core.crypto.CredentialDiscovery
 import app.wedeep.core.crypto.CipherValidationException
 import app.wedeep.core.crypto.DatabaseCipher
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,16 +12,10 @@ import kotlinx.coroutines.withContext
 /** All key discovery/decryption uses the account's snapshot, never live WeChat files. */
 class AccountService(private val ws: Workspace) {
     private class StageFailure(val reason: Reason) : Exception(reason.name)
-    private fun fingerprint(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered().use { source ->
-            val buffer = ByteArray(1024 * 1024)
-            while (true) { val n = source.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
+    // Local snapshot stamp (size+mtime): detects a re-pull or concurrent
+    // replacement without re-hashing the whole database on every prepare.
     private fun rawFingerprint(hash: String): String = listOf(ws.rawDb(hash), ws.rawWal(hash))
-        .filter { it.isFile }.joinToString(":") { fingerprint(it) }
+        .filter { it.isFile }.joinToString(":") { "${it.length()}:${it.lastModified()}" }
 
     fun isFresh(hash: String): Boolean = runCatching {
         val meta = ws.readMeta(hash) ?: return false

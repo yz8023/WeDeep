@@ -110,7 +110,7 @@ class AccountsViewModel(private val hub: WeChatHub) : ViewModel() {
         viewModelScope.launch {
             val accounts = withContext(Dispatchers.IO) { hub.root.listAccountsWithDatabase() }
             if (accounts.isEmpty()) local.update { it.copy(notice = R.string.wd_root_none) }
-            else hub.startRootBackup(accounts)
+            else hub.startRootRead(accounts)
         }
     }
 
@@ -171,11 +171,6 @@ fun AccountsScreen(onBack: () -> Unit, onOpenAccount: (String) -> Unit) {
     val prep by hub.prepareState.collectAsStateWithLifecycle()
     val dataTask by com.zeroui.template.wechat.DataTaskService.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var confirmSnapshot by remember { mutableStateOf(false) }
-    if (confirmSnapshot) RootSnapshotDialog(onDismiss = { confirmSnapshot = false }) {
-        confirmSnapshot = false
-        vm.pullFromRoot()
-    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.import(uri) }
     LifecycleResumeEffect(Unit) {
         vm.checkRoot()
@@ -185,11 +180,11 @@ fun AccountsScreen(onBack: () -> Unit, onOpenAccount: (String) -> Unit) {
     ZeroPageFrame(title = stringResource(R.string.wd_accounts), onBack = onBack) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = padding) {
             if (dataTask.running) item(key = "data-task") {
-                ProgressCard(title = "备份与解密 ${dataTask.done}/${dataTask.total}", progress = null,
-                    detail = "${dataTask.phase} ${dataTask.filesDone}/${dataTask.filesTotal}", cancelText = "取消", onCancel = hub::cancelRootBackup)
+                ProgressCard(title = "读取与解密 ${dataTask.done}/${dataTask.total}", progress = null,
+                    detail = dataTask.phase, cancelText = "取消", onCancel = hub::cancelRootRead)
             }
             if (!dataTask.running && dataTask.failures.isNotEmpty()) item(key = "backup-errors") {
-                AccentBanner("任务未完成：${dataTask.failures.joinToString()}；阶段：${dataTask.phase}。原数据库保持原样，可从备份管理查看中断状态", danger = true)
+                AccentBanner("任务未完成：${dataTask.failures.joinToString()}；阶段：${dataTask.phase}。原数据库保持原样，可重新点击通过 Root 读取重试", danger = true)
             }
             ui.busy?.let { busy ->
                 item(key = "busy") { ProgressCard(title = stringResource(busy), progress = null) }
@@ -221,7 +216,7 @@ fun AccountsScreen(onBack: () -> Unit, onOpenAccount: (String) -> Unit) {
                         },
                         startAction = { PreferenceIcon(SettingIcons.tune) },
                         enabled = ui.busy == null && !prep.running && !dataTask.running,
-                        onClick = { confirmSnapshot = true },
+                        onClick = { vm.pullFromRoot() },
                     )
                     ArrowPreference(
                         title = stringResource(R.string.wd_source_import),
@@ -316,9 +311,3 @@ internal fun CredentialsDialog(initialUin: String, initialImei: String, onDismis
     }
 }
 
-@Composable
-internal fun RootSnapshotDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    ManagedDialog(onDismiss = onDismiss, title = "创建一致性微信备份", summary = "将停止已发现的对应用户微信实例，备份数据库、WAL/SHM 和账号材料，并进行哈希及隔离恢复校验。备份独立保留，原数据库保持原样。完成后请自行打开微信。") {
-        DialogButtons(confirmText = "停止并备份", onConfirm = { close(onConfirm) }, onCancel = { close(onDismiss) })
-    }
-}

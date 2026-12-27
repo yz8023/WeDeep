@@ -2,6 +2,7 @@ package com.zeroui.template.wechat
 
 import android.content.ContentResolver
 import android.net.Uri
+import app.wedeep.core.crypto.CredentialDiscovery
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -229,10 +230,48 @@ open class RootChannel : WeChatShell {
             sourceRoot = account.rootPath, source = Source.Root.name))
     }
 
-    /** Per-account backups live outside deletable account caches. */
+    /**
+     * Pulls only the small credential files into the workspace layout the
+     * decrypt step reads. Failures are ignored per file, as in the reference
+     * build; matching and key validation happen later.
+     */
+    fun pullCredentialsFiles(id: String, ws: Workspace) {
+        val account = identity(id)
+        val prefs = ws.prefsDir(id).apply { mkdirs() }
+        for (name in listOf("system_config_prefs.xml", "auth_info_key_prefs.xml")) {
+            copy("${account.rootPath}/shared_prefs/$name", File(prefs, name))
+        }
+        copy("${account.rootPath}/files/KeyInfo.bin", ws.keyInfo(id))
+        copy("${account.rootPath}/shared_prefs/com.tencent.mm_preferences.xml", ws.profilePrefs(id))
+    }
+
+    /** True when the pulled credential files resolve to this account directory. */
+    fun credentialsMatch(id: String, ws: Workspace): Boolean = runCatching {
+        CredentialDiscovery.discover(ws.prefsDir(id), ws.keyInfo(id), identity(id).accountHash)
+            .uins.any { it.accountMatched }
+    }.getOrDefault(false)
+
+    /**
+     * Streams the live database (and WAL, best effort) out through root —
+     * no force-stop, no hashes, no isolated restore; mirroring the reference
+     * build's pull. The decrypt step validates the copied snapshot.
+     * Meta is written only after the database copy succeeds.
+     */
+    fun pullDatabaseDirect(id: String, ws: Workspace): Boolean {
+        val account = identity(id)
+        ws.rawWal(id).delete()
+        if (!copy("${accountDir(id)}/EnMicroMsg.db", ws.rawDb(id))) return false
+        copy("${accountDir(id)}/EnMicroMsg.db-wal", ws.rawWal(id))
+        ws.writeMeta((ws.readMeta(id) ?: AccountMeta(id)).copy(
+            source = Source.Root.name, accountHash = account.accountHash,
+            androidUserId = account.androidUserId, packageName = account.packageName,
+            sourceRoot = account.rootPath))
+        return true
+    }
+
     @Synchronized fun pullDatabase(hash: String, ws: Workspace): Boolean {
-        pullCredentials(hash, ws)
-        return SnapshotBackup(this, ws).capture(hash)
+        pullCredentialsFiles(hash, ws)
+        return pullDatabaseDirect(hash, ws)
     }
     fun pull(hash: String, ws: Workspace): Boolean = pullDatabase(hash, ws)
 }

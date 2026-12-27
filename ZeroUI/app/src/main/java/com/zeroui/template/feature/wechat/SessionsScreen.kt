@@ -123,7 +123,7 @@ fun reasonText(reason: Reason?): String {
     when (reason) {
         Reason.AccountMismatch -> return "发现 UIN 候选，但与所选账号目录归属不匹配"
         Reason.IntegrityFailed -> return "解密副本的数据库完整性或结构检查未通过"
-        Reason.SnapshotChanged -> return "解析过程中快照发生变化，请重新创建一致性备份"
+        Reason.SnapshotChanged -> return "解析过程中数据发生变化，请重新通过 Root 读取"
         else -> Unit
     }
     return stringResource(

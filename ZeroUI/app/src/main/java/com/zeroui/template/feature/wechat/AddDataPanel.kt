@@ -57,11 +57,6 @@ fun AddDataPanel(padding: PaddingValues, onOpenAccounts: () -> Unit) {
         vm.checkRoot()
         onPauseOrDispose { }
     }
-    var confirmSnapshot by remember { mutableStateOf(false) }
-    if (confirmSnapshot) RootSnapshotDialog(onDismiss = { confirmSnapshot = false }) {
-        confirmSnapshot = false
-        vm.pullFromRoot()
-    }
     val idle = ui.busy == null
 
     LazyColumn(
@@ -112,7 +107,7 @@ fun AddDataPanel(padding: PaddingValues, onOpenAccounts: () -> Unit) {
                     },
                     startAction = { PreferenceIcon(SettingIcons.tune) },
                     enabled = idle && ui.rootAvailable != false,
-                    onClick = { confirmSnapshot = true },
+                    onClick = { vm.pullFromRoot() },
                 )
                 ArrowPreference(
                     title = stringResource(R.string.wd_source_import),
