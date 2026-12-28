@@ -38,6 +38,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.content.ContextCompat
+import android.Manifest
+import android.content.pm.PackageManager
+import com.zeroui.template.wechat.VoiceRecorder
+import java.io.File
+import java.util.UUID
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.unit.dp
@@ -118,6 +127,7 @@ fun ChatComposer(
     modifier: Modifier = Modifier,
     onSend: (String) -> Unit = {},
     onSendMedia: (android.net.Uri, Boolean) -> Unit = { _, _ -> },
+    onSendVoice: (File, Long) -> Unit = { file, _ -> file.delete() },
 ) {
     val context = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onSendMedia(uri, false) }
@@ -136,7 +146,10 @@ fun ChatComposer(
                 Icon(if (panel == ComposerPanel.Voice) IconKeyboard else IconVoice, contentDescription = "语音", tint = ZeroTheme.colors.content)
             }
             if (panel == ComposerPanel.Voice) {
-                TextButton(text = "按住说话（规划中）", onClick = { notReady("语音发送") }, modifier = Modifier.weight(1f))
+                HoldToTalk(
+                    modifier = Modifier.weight(1f),
+                    onRecorded = onSendVoice,
+                )
             } else {
                 TextField(
                     value = text,
@@ -281,6 +294,51 @@ private fun Emoticon(kind: Int) {
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRoundRectGlasses(ink: Color, c: Offset, r: Float, eyeY: Float) {
     drawRect(ink, Offset(c.x - r * 0.65f, eyeY - r * 0.1f), Size(r * 0.55f, r * 0.25f))
     drawRect(ink, Offset(c.x + r * 0.1f, eyeY - r * 0.1f), Size(r * 0.55f, r * 0.25f))
+}
+
+/** Press and hold to record; release to send. Recordings under one second are dropped. */
+@Composable
+private fun HoldToTalk(modifier: Modifier, onRecorded: (File, Long) -> Unit) {
+    val context = LocalContext.current
+    val recorder = remember { VoiceRecorder() }
+    var recording by remember { mutableStateOf(false) }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) Toast.makeText(context, "需要录音权限才能发送语音", Toast.LENGTH_SHORT).show()
+    }
+    DisposableEffect(recorder) { onDispose { if (recording) recorder.stop() } }
+    Box(
+        modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(ZeroTheme.colors.card)
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        val file = File(context.cacheDir, "voice-${UUID.randomUUID()}.pcm")
+                        if (recorder.start(file)) {
+                            recording = true
+                            tryAwaitRelease()
+                            val ms = recorder.stop()
+                            recording = false
+                            if (ms < 1000) {
+                                file.delete()
+                                Toast.makeText(context, "说话时间太短", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onRecorded(file, ms)
+                            }
+                        } else {
+                            Toast.makeText(context, "无法打开麦克风", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (recording) "松开 发送" else "按住 说话", fontSize = 15.sp, color = ZeroTheme.colors.content)
+    }
 }
 
 @Composable

@@ -340,6 +340,28 @@ class ChatViewModel(private val hub: WeChatHub, private val talker: String, priv
         }
     }
 
+    /** Encodes a recorded clip to SILK and writes a voice message into the edit copy. Takes ownership of [pcm]. */
+    fun sendVoice(pcm: java.io.File, durationMs: Long) {
+        val account = accountId
+        if (!valid() || account == null) {
+            pcm.delete()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { hub.editorRepo.sendVoice(account, talker, pcm, durationMs) }
+                if (valid()) {
+                    state.update { it.copy(notice = "已写入编辑副本，写回微信后生效") }
+                    refreshPending()
+                }
+            } catch (_: CancellationException) { } catch (e: Exception) {
+                if (valid()) state.update { it.copy(notice = "发送失败：${e.message.orEmpty().take(140)}") }
+            } finally {
+                pcm.delete()
+            }
+        }
+    }
+
     private companion object {
         const val PageSize = 50
         const val MaxImageBytes = 25L * 1024 * 1024
@@ -456,7 +478,7 @@ fun ChatScreen(talker: String, focus: Long, onBack: () -> Unit, onNavigate: (App
                     }
                 }
             }
-            if (!ui.invalidated) ChatComposer(onSend = vm::send, onSendMedia = vm::sendMedia)
+            if (!ui.invalidated) ChatComposer(onSend = vm::send, onSendMedia = vm::sendMedia, onSendVoice = vm::sendVoice)
         }
     }
 

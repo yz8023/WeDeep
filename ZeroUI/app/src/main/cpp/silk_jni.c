@@ -61,3 +61,53 @@ done:
     if(dst) (*env)->ReleaseStringUTFChars(env,destination,dst);
     return result;
 }
+
+/* Encoder: raw little-endian 16-bit mono PCM at 24 kHz in, SILK v3 file out (WeChat voice layout).
+ * Output: 0x02 "#!SILK_V3", then per packet a 2-byte little-endian length and the payload, ended by -1.
+ * Paths are local app files only; Kotlin promotes the output after checking its size.
+ */
+#define WEDEEP_SILK_RATE 24000
+#define WEDEEP_SILK_FRAME 480
+
+JNIEXPORT jint JNICALL Java_com_zeroui_template_wechat_SilkEncoder_encodeNative(JNIEnv *env,jobject self,jstring source,jstring destination) {
+    (void)self;
+    const char *src=(*env)->GetStringUTFChars(env,source,0);
+    const char *dst=(*env)->GetStringUTFChars(env,destination,0);
+    FILE *in=NULL,*out=NULL; void *encoder=NULL; int result=-1;
+    if(!src || !dst) goto done;
+    in=fopen(src,"rb"); if(!in) goto done;
+    out=fopen(dst,"wb"); if(!out) { result=-4; goto done; }
+    int stateSize=0;
+    if(SKP_Silk_SDK_Get_Encoder_Size(&stateSize) || stateSize <= 0 || stateSize > 4*1024*1024) { result=-3; goto done; }
+    encoder=calloc(1,stateSize); if(!encoder) { result=-3; goto done; }
+    SKP_SILK_SDK_EncControlStruct control; memset(&control,0,sizeof(control));
+    control.API_sampleRate=WEDEEP_SILK_RATE; control.maxInternalSampleRate=WEDEEP_SILK_RATE;
+    control.packetSize=WEDEEP_SILK_FRAME; control.bitRate=20000; control.complexity=2;
+    control.packetLossPercentage=0; control.useInBandFEC=0; control.useDTX=0;
+    SKP_SILK_SDK_EncControlStruct status; memset(&status,0,sizeof(status));
+    if(SKP_Silk_SDK_InitEncoder(encoder,&status)) { result=-3; goto done; }
+    fputc(2,out); fwrite("#!SILK_V3",1,9,out);
+    SKP_int16 pcm[WEDEEP_SILK_FRAME]; unsigned char packet[1024];
+    long frames=0;
+    while(1) {
+        size_t got=fread(pcm,sizeof(SKP_int16),WEDEEP_SILK_FRAME,in);
+        if(got==0) break;
+        for(size_t i=got;i<WEDEEP_SILK_FRAME;i++) pcm[i]=0;
+        if(++frames > 60L*60*50) { result=-6; goto done; }
+        SKP_int16 bytes=(SKP_int16)sizeof(packet);
+        if(SKP_Silk_SDK_Encode(encoder,&control,pcm,WEDEEP_SILK_FRAME,packet,&bytes)) { result=-7; goto done; }
+        if(bytes>0) { fputc(bytes&255,out); fputc((bytes>>8)&255,out); fwrite(packet,1,(size_t)bytes,out); }
+        if(got<WEDEEP_SILK_FRAME) break;
+        if(ferror(out)) { result=-8; goto done; }
+    }
+    fputc(0xFF,out); fputc(0xFF,out);
+    if(fflush(out) || ferror(out)) { result=-8; goto done; }
+    result=0;
+done:
+    if(in) fclose(in);
+    if(out && fclose(out) && result==0) result=-8;
+    free(encoder);
+    if(src) (*env)->ReleaseStringUTFChars(env,source,src);
+    if(dst) (*env)->ReleaseStringUTFChars(env,destination,dst);
+    return result;
+}

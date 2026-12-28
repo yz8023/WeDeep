@@ -329,17 +329,62 @@ class ChatEditorRepository(private val hub: WeChatHub) {
         }
     }
 
+    /**
+     * Encodes a recorded 24 kHz PCM file to SILK, stores it under the voice folder and writes a
+     * sent voice message (type 34). The stored name is random; the file name is derived from it.
+     */
+    @Synchronized fun sendVoice(account: String, talker: String, pcm: File, durationMs: Long, cancelled: () -> Boolean = { false }): Long {
+        guard(account, cancelled)
+        require(durationMs in 1000..60_000L) { "语音时长需在 1 到 60 秒之间" }
+        val stored = UUID.randomUUID().toString().replace("-", "")
+        val h = md5Hex(stored)
+        val target = File(ws.media(account), "voice2/${h.substring(0, 2)}/${h.substring(2, 4)}/msg_$stored.amr")
+        SilkEncoder.encode(pcm, target)
+        guard(account, cancelled)
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                guard(account, cancelled)
+                val values = db.rawQuery("SELECT * FROM message WHERE talker=? ORDER BY createTime DESC, msgId DESC LIMIT 1", arrayOf(talker)).use { c ->
+                    if(!c.moveToFirst()) null else ContentValues().also { DatabaseUtils.cursorRowToContentValues(c, it) }
+                } ?: error("该会话没有可参照的消息结构，无法发送")
+                val now = System.currentTimeMillis()
+                val id = db.rawQuery("SELECT coalesce(max(msgId),0)+1 FROM message", null).use { c -> c.moveToFirst(); c.getLong(0) }
+                values.put("msgId", id)
+                if(values.containsKey("msgSvrId")) values.put("msgSvrId", -now - id)
+                values.put("type", 34)
+                values.put("isSend", 1)
+                values.put("createTime", now)
+                values.put("talker", talker)
+                values.put("content", "<msg><voicemsg voicelength=\"$durationMs\" /></msg>")
+                values.put("imgPath", stored)
+                for(blob in listOf("lvbuffer", "payload")) if(values.containsKey(blob)) values.putNull(blob)
+                db.insertOrThrow("message", null, values)
+                val op = operation(db, "SEND", "语音", TimeZone.getDefault().id)
+                db.execSQL("INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash,reverted) VALUES(?,?,?,?,?,?,?,0)",
+                    arrayOf<Any?>(op, id, talker, 0L, now, "", rowHash(db, id)))
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful()
+                id
+            } finally { db.endTransaction() }
+        }
+    }
+
     /** Media files of pending sent pictures and videos, as (path below the account folder, local file). */
     fun pendingMedia(account: String): List<Pair<String, File>> {
         if (!draft(account).isFile) return emptyList()
         val stored = open(account) { false }.use { db ->
-            db.rawQuery("SELECT m.type, m.imgPath FROM __wd_changes c JOIN __wd_ops o ON o.id=c.op JOIN message m ON m.msgId=c.msgId AND m.talker=c.talker WHERE o.kind='SEND' AND c.reverted=0 AND m.type IN (3,43)", null).use { c ->
+            db.rawQuery("SELECT m.type, m.imgPath FROM __wd_changes c JOIN __wd_ops o ON o.id=c.op JOIN message m ON m.msgId=c.msgId AND m.talker=c.talker WHERE o.kind='SEND' AND c.reverted=0 AND m.type IN (3,34,43)", null).use { c ->
                 buildList { while (c.moveToNext()) add(c.getInt(0) to c.getString(1).orEmpty()) }
             }
         }
         val root = ws.media(account)
         return stored.flatMap { (type, name) ->
-            val candidates = if (type == 43) MediaPaths.video(name) + MediaPaths.videoThumb(name) else MediaPaths.image(name, true)
+            val candidates = when (type) {
+                43 -> MediaPaths.video(name) + MediaPaths.videoThumb(name)
+                34 -> MediaPaths.voice(name)
+                else -> MediaPaths.image(name, true)
+            }
             candidates.distinct().map { it to File(root, it) }.filter { (_, file) -> file.isFile }
         }.distinctBy { it.first }
     }
