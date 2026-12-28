@@ -204,4 +204,19 @@ Suspected: their profile carries the stranger mark; treat it as a hint.</string>
     <string name="wd_empty_root_sub">Read the WeChat data on this phone directly</string>
     <string name="wd_empty_accounts_sub">Accounts, credentials and cached data</string>
     <string name="wd_accounts_empty_hint">Accounts you add appear here.</string>
+    <string name="wd_restore_entry">Restore an archive</string>
+    <string name="wd_restore_entry_sub">Create a new account from a WeDeep archive ZIP</string>
+    <string name="wd_restore_title">Restore archive</string>
+    <string name="wd_restore_confirm_msg">Archive type: %1$s
+Created: %2$s
+Files: %3$d, %4$s
+
+Restoring creates a new account and does not overwrite or change existing accounts.</string>
+    <string name="wd_restore_continue">Continue</string>
+    <string name="wd_restore_final_msg">Please confirm again: the archive content will be copied into a new account folder on this device. Start restoring?</string>
+    <string name="wd_restore_run">Restore</string>
+    <string name="wd_busy_restore_check">Reading the archive…</string>
+    <string name="wd_busy_restore">Restoring the archive…</string>
+    <string name="wd_restore_invalid">Not a valid WeDeep archive, or it contains unsupported files.</string>
+    <string name="wd_restore_failed">Restore failed; partial data was removed.</string>
 </resources>

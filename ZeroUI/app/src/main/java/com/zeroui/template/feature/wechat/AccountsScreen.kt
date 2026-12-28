@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import com.zeroui.kit.components.AccentBanner
+import com.zeroui.kit.components.ConfirmDialog
 import com.zeroui.kit.components.ArrowPreference
 import com.zeroui.kit.components.DialogButtons
 import com.zeroui.kit.components.ListCard
@@ -55,6 +56,7 @@ import com.zeroui.kit.components.ZeroPageFrame
 import com.zeroui.template.R
 import com.zeroui.template.core.appViewModel
 import com.zeroui.template.wechat.AccountMeta
+import com.zeroui.template.wechat.ArchivePreview
 import com.zeroui.template.wechat.PrepareResult
 import com.zeroui.template.wechat.Source
 import com.zeroui.template.wechat.WeChatHub
@@ -76,7 +78,12 @@ data class AccountsUi(
     @StringRes val busy: Int? = null,
     @StringRes val notice: Int? = null,
     val instances: List<Pair<Int, Boolean>> = emptyList(),
+    val restore: RestoreRequest? = null,
+    /** 0 = none, 1 = first confirmation (summary), 2 = final confirmation. */
+    val restoreStep: Int = 0,
 )
+
+data class RestoreRequest(val uri: Uri, val preview: ArchivePreview)
 
 class AccountsViewModel(private val hub: WeChatHub) : ViewModel() {
     private val local = MutableStateFlow(AccountsUi())
@@ -134,6 +141,44 @@ class AccountsViewModel(private val hub: WeChatHub) : ViewModel() {
         }
     }
 
+    /** Reads an archive and opens the first confirmation; nothing is written yet. */
+    fun prepareRestore(uri: Uri) {
+        if (local.value.busy != null) return
+        local.update { it.copy(busy = R.string.wd_busy_restore_check) }
+        viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) { runCatching { hub.restorer().preview(uri) }.getOrNull() }
+            local.update {
+                it.copy(
+                    busy = null,
+                    notice = if (preview == null) R.string.wd_restore_invalid else null,
+                    restore = preview?.let { p -> RestoreRequest(uri, p) },
+                    restoreStep = if (preview != null) 1 else 0,
+                )
+            }
+        }
+    }
+
+    fun cancelRestore() = local.update { it.copy(restore = null, restoreStep = 0) }
+
+    fun confirmRestoreSummary() = local.update { it.copy(restoreStep = 2) }
+
+    /** Runs only after both confirmations. Creates a new account; existing accounts are untouched. */
+    fun runRestore() {
+        val request = local.value.restore ?: return
+        if (local.value.busy != null) return
+        local.update { it.copy(busy = R.string.wd_busy_restore, restore = null, restoreStep = 0) }
+        viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) { runCatching { hub.restorer().restore(request.uri) { false } }.getOrNull() }
+            local.update { it.copy(busy = null, notice = if (id == null) R.string.wd_restore_failed else null) }
+            if (id != null) {
+                hub.select(id)
+                hub.invalidate()
+                // A restored archive without plain.db still needs decryption, as a raw import does.
+                if (!hub.workspace.plain(id).isFile) hub.startPrepare(id, force = true)
+            }
+        }
+    }
+
     fun use(hash: String) {
         hub.select(hash)
         hub.invalidate()
@@ -174,9 +219,31 @@ fun AccountsScreen(onBack: () -> Unit, onOpenAccount: (String) -> Unit) {
     val dataTask by com.zeroui.template.wechat.DataTaskService.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.import(uri) }
+    val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.prepareRestore(uri) }
     LifecycleResumeEffect(Unit) {
         vm.checkRoot()
         onPauseOrDispose { }
+    }
+
+    ui.restore?.let { request ->
+        val size = android.text.format.Formatter.formatFileSize(context, request.preview.bytes)
+        if (ui.restoreStep == 1) {
+            ConfirmDialog(
+                title = stringResource(R.string.wd_restore_title),
+                message = stringResource(R.string.wd_restore_confirm_msg, request.preview.scope, request.preview.createdText, request.preview.files, size),
+                confirmText = stringResource(R.string.wd_restore_continue),
+                onDismiss = vm::cancelRestore,
+                onConfirm = vm::confirmRestoreSummary,
+            )
+        } else if (ui.restoreStep == 2) {
+            ConfirmDialog(
+                title = stringResource(R.string.wd_restore_title),
+                message = stringResource(R.string.wd_restore_final_msg),
+                confirmText = stringResource(R.string.wd_restore_run),
+                onDismiss = vm::cancelRestore,
+                onConfirm = vm::runRestore,
+            )
+        }
     }
 
     ZeroPageFrame(title = stringResource(R.string.wd_accounts), onBack = onBack) { padding ->
@@ -226,6 +293,13 @@ fun AccountsScreen(onBack: () -> Unit, onOpenAccount: (String) -> Unit) {
                         startAction = { PreferenceIcon(SettingIcons.importData) },
                         enabled = ui.busy == null && !prep.running && !dataTask.running,
                         onClick = { picker.launch(arrayOf("*/*")) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.wd_restore_entry),
+                        summary = stringResource(R.string.wd_restore_entry_sub),
+                        startAction = { PreferenceIcon(SettingIcons.importData) },
+                        enabled = ui.busy == null && !prep.running && !dataTask.running,
+                        onClick = { restorePicker.launch(arrayOf("application/zip")) },
                     )
                 }
             }

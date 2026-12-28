@@ -37,6 +37,8 @@ class WeChatHub(context: Context) {
     fun cancelRootRead() = DataTaskService.cancel(appContext)
     fun importer() = ImportChannel(appContext.contentResolver, workspace)
 
+    fun restorer() = AccountRestore(appContext, workspace)
+
     private val _current = MutableStateFlow(initialAccount())
     /** Hash of the selected account, or null when nothing is available. */
     val current: StateFlow<String?> = _current.asStateFlow()

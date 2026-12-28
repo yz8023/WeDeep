@@ -115,7 +115,7 @@ fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
     val context = LocalContext.current
     var panel by remember { mutableStateOf(ComposerPanel.None) }
     var text by remember { mutableStateOf("") }
-    fun notReady() = Toast.makeText(context, "该功能暂未开放，目前支持文字消息", Toast.LENGTH_SHORT).show()
+    fun notReady(feature: String = "该功能") = Toast.makeText(context, "$feature 规划中，暂未接入，目前支持文字消息", Toast.LENGTH_SHORT).show()
 
     Column(modifier.fillMaxWidth().imePadding()) {
         HorizontalDivider()
@@ -127,7 +127,7 @@ fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
                 Icon(if (panel == ComposerPanel.Voice) IconKeyboard else IconVoice, contentDescription = "语音", tint = ZeroTheme.colors.content)
             }
             if (panel == ComposerPanel.Voice) {
-                TextButton(text = "按住说话", onClick = { notReady() }, modifier = Modifier.weight(1f))
+                TextButton(text = "按住说话（规划中）", onClick = { notReady("语音发送") }, modifier = Modifier.weight(1f))
             } else {
                 TextField(
                     value = text,
@@ -155,7 +155,7 @@ fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
                 onSend = { if (text.isNotBlank()) { onSend(text); text = "" } },
                 canSend = text.isNotBlank(),
             )
-            ComposerPanel.More -> MorePanel(onPick = { notReady() })
+            ComposerPanel.More -> MorePanel(onPick = { notReady(it) })
             else -> Unit
         }
     }
@@ -287,6 +287,7 @@ private fun MorePanel(onPick: (String) -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(item.label, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
+                Text("规划中", fontSize = 10.sp, color = ZeroTheme.colors.contentMuted)
             }
         }
     }

@@ -204,4 +204,19 @@
     <string name="wd_empty_root_sub">直接读取本机的微信数据</string>
     <string name="wd_empty_accounts_sub">账号、口令与缓存管理</string>
     <string name="wd_accounts_empty_hint">添加的账号会显示在这里。</string>
+    <string name="wd_restore_entry">恢复归档</string>
+    <string name="wd_restore_entry_sub">从 WeDeep 归档 ZIP 新建一个账号</string>
+    <string name="wd_restore_title">恢复归档</string>
+    <string name="wd_restore_confirm_msg">归档类型：%1$s
+生成时间：%2$s
+文件：%3$d 个，%4$s
+
+恢复会新建一个账号，不会覆盖或修改现有账号。</string>
+    <string name="wd_restore_continue">继续</string>
+    <string name="wd_restore_final_msg">请再次确认：归档内容将复制到本机的新账号目录中。是否开始恢复？</string>
+    <string name="wd_restore_run">开始恢复</string>
+    <string name="wd_busy_restore_check">正在读取归档…</string>
+    <string name="wd_busy_restore">正在恢复归档…</string>
+    <string name="wd_restore_invalid">不是有效的 WeDeep 归档，或归档中含有不支持的文件。</string>
+    <string name="wd_restore_failed">归档恢复失败，未完成的数据已清理。</string>
 </resources>
