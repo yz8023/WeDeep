@@ -574,6 +574,27 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
         return "$base/MicroMsg/${meta.accountHash}"
     }
 
+    /** Content hashes of the snapshot copies, in the same format the install scripts compute on the live files. */
+    private fun liveFingerprint(account: String, cancelled: () -> Boolean): String {
+        val raw = ws.raw(account)
+        return listOf("EnMicroMsg.db", "EnMicroMsg.db-wal", "EnMicroMsg.db-shm").joinToString("") { name ->
+            val f = File(raw, name)
+            name + "=" + (if (f.isFile) sha256(f, cancelled) else "-") + ";"
+        }
+    }
+
+    /** Shell helper printing the same fingerprint for the live files in directory $1. Plain text, `§` stands for `$`. */
+    private val liveFingerprintFn: String = """
+fp() {
+  D="§1"
+  out=""
+  for F in EnMicroMsg.db EnMicroMsg.db-wal EnMicroMsg.db-shm; do
+    if [ -f "§D/§F" ]; then out="§{out}§F=§(sha256sum "§D/§F" | cut -d' ' -f1);"; else out="§{out}§F=-;"; fi
+  done
+  echo "§out"
+}
+""".replace("§", "\$")
+
     /** Builds a verified offline install package (EnMicroMsg.db + install.sh) from the current draft. */
     fun createPackage(
         account: String,
@@ -602,7 +623,7 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
             val sha = sha256(target, cancelled)
             check(sha == sha256(artifact.encrypted, cancelled)) { "安装包复制校验不一致，已停止" }
             val remote = remoteDir(account)
-            File(dir, "install.sh").writeText(offlineInstallScript(remote, sha))
+            File(dir, "install.sh").writeText(offlineInstallScript(remote, sha, liveFingerprint(account, cancelled)))
             val manifest = buildJsonObject {
                 put("status", "READY_OFFLINE")
                 put("live_writeback", false)
@@ -650,7 +671,12 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
         progress("PUSHING", 0, 1)
         check(hub.root.push(File(pkg.directory, "EnMicroMsg.db"), staged)) { "推送编辑后的数据库失败" }
         progress("INSTALLING", 0, 1)
-        val (code, out) = hub.root.exec(directInstallScript(pkg.remoteDir, stamp, pkg.sha256, identity.androidUserId))
+        val (code, out) = hub.root.exec(
+            directInstallScript(pkg.remoteDir, stamp, pkg.sha256, identity.androidUserId, liveFingerprint(account, cancelled)),
+        )
+        check(!out.contains("WEDEEP_LIVE_CHANGED")) {
+            "微信数据库在读取快照之后发生了变化（可能收到了新消息），已取消写入。请重新读取该账号后再写回。"
+        }
         check(code == 0 && out.contains("WEDEEP_INSTALLED")) { "写入微信失败：${out.take(300)}" }
         runCatching {
             val manifest = buildJsonObject {
@@ -688,7 +714,7 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
     }
 
     /** Root script that installs the staged file with backup, verification and rollback. */
-    private fun directInstallScript(dir: String, stamp: String, expectedSha: String, userId: Int): String {
+    private fun directInstallScript(dir: String, stamp: String, expectedSha: String, userId: Int, expectedLive: String): String {
         val sb = StringBuilder()
         sb.append("D=").append(q(dir)).append('\n')
         sb.append("STAMP=").append(q(stamp)).append('\n')
@@ -703,6 +729,11 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
         sb.append("[ -f \"${'$'}STAGED\" ] || { echo WEDEEP_STAGE_MISSING; exit 8; }\n")
         sb.append("STAGED_SHA=${'$'}(sha256sum \"${'$'}STAGED\" | cut -d' ' -f1)\n")
         sb.append("[ \"${'$'}STAGED_SHA\" = \"${'$'}EXPECTED\" ] || { echo WEDEEP_STAGE_HASH_MISMATCH; rm -f \"${'$'}STAGED\"; exit 8; }\n")
+        // Live files must still match the snapshot the edits were made on. Checked before any overwrite.
+        sb.append(liveFingerprintFn)
+        sb.append("EXPECTED_LIVE=").append(q(expectedLive)).append('\n')
+        sb.append("LIVE_FP=\$(fp \"\$D\")\n")
+        sb.append("[ \"\$LIVE_FP\" = \"\$EXPECTED_LIVE\" ] || { echo WEDEEP_LIVE_CHANGED; rm -f \"\$STAGED\"; exit 9; }\n")
         sb.append("for F in EnMicroMsg.db EnMicroMsg.db-wal EnMicroMsg.db-shm; do if [ -f \"${'$'}D/${'$'}F\" ]; then cp -af \"${'$'}D/${'$'}F\" \"${'$'}D/${'$'}F.wedeep-${'$'}STAMP\"; fi; done\n")
         sb.append("rollback() { echo WEDEEP_ROLLBACK; if [ -f \"${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db\"; fi; if [ -f \"${'$'}D/EnMicroMsg.db-wal.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db-wal.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db-wal\"; else rm -f \"${'$'}D/EnMicroMsg.db-wal\"; fi; if [ -f \"${'$'}D/EnMicroMsg.db-shm.wedeep-${'$'}STAMP\" ]; then cat \"${'$'}D/EnMicroMsg.db-shm.wedeep-${'$'}STAMP\" > \"${'$'}D/EnMicroMsg.db-shm\"; else rm -f \"${'$'}D/EnMicroMsg.db-shm\"; fi; rm -f \"${'$'}D/EnMicroMsg.db-journal\"; chown \"${'$'}OWNER\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; chmod \"${'$'}MODE\" \"${'$'}D/EnMicroMsg.db\" 2>/dev/null || true; restorecon \"${'$'}D/EnMicroMsg.db\" >/dev/null 2>&1 || true; }\n")
         sb.append("OK=1\n")
@@ -718,7 +749,7 @@ class LiveWriter(private val hub: WeChatHub, private val repo: ChatEditorReposit
     }
 
     /** Standalone root installer shipped in the folder next to the edited database, as in the reference build. */
-    private fun offlineInstallScript(dir: String, sha: String): String {
+    private fun offlineInstallScript(dir: String, sha: String, liveFp: String): String {
         val body = """
 PKG=com.tencent.mm
 NEW="§(dirname "§0")/EnMicroMsg.db"
@@ -728,6 +759,7 @@ sleep 2
 echo "checking"
 [ -f "§NEW" ]
 [ "§(sha256sum "§NEW" | cut -d' ' -f1)" = "§EXPECTED" ]
+#LIVE_GUARD
 echo "backing up"
 for F in "" -wal -shm; do
   if [ -f "§DIR/EnMicroMsg.db${'$'}F" ]; then cp -af "§DIR/EnMicroMsg.db${'$'}F" "§DIR/EnMicroMsg.db${'$'}F.wedeep-backup"; fi
@@ -761,7 +793,10 @@ if [ -d "§MEDIA" ]; then
 fi
 [ "§(sha256sum "§DIR/EnMicroMsg.db" | cut -d' ' -f1)" = "§EXPECTED" ]
 echo done
-""".replace("§", "\$")
+""".replace("§", "\$").replace("#LIVE_GUARD\n", liveFingerprintFn +
+            "EXPECTED_LIVE=" + q(liveFp) + "\n" +
+            "LIVE_FP=\$(fp \"\$DIR\")\n" +
+            "[ \"\$LIVE_FP\" = \"\$EXPECTED_LIVE\" ] || { echo WEDEEP_LIVE_CHANGED; exit 9; }\n")
         return "#!/system/bin/sh\n# WeDeep: install the edited WeChat database.\n# Run as root on the device: sh install.sh\n" +
             "set -e\nDIR=" + q(dir) + "\nEXPECTED=" + q(sha) + "\n" + body
     }
