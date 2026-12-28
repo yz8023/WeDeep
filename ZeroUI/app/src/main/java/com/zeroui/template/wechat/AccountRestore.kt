@@ -53,7 +53,7 @@ class AccountRestore(private val context: Context, private val ws: Workspace) {
                         if (entry.name == "database/plain.db") hasPlain = true
                         if (target.startsWith("raw/")) hasRaw = true
                         files++
-                        bytes += zip.copyTo(java.io.OutputStream.nullOutputStream())
+                        bytes += drain(zip)
                     }
                     zip.closeEntry()
                 }
@@ -101,6 +101,17 @@ class AccountRestore(private val context: Context, private val ws: Workspace) {
 
     private companion object {
         const val MarkerName = "ARCHIVE.txt"
+    }
+}
+
+/** Reads [input] to the end without keeping the data; returns the number of bytes read. */
+private fun drain(input: java.io.InputStream): Long {
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) return total
+        total += n
     }
 }
 
