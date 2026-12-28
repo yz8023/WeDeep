@@ -9,6 +9,13 @@ import java.util.zip.ZipInputStream
 
 private val HashRegex = Regex("^[0-9a-f]{32}$")
 private const val WeChatPackage = "com.tencent.mm"
+private const val MaxSessionJsonBytes = 512L * 1024 * 1024
+
+/** True when the first non-blank bytes of [head] open a JSON object (a BOM is ignored). */
+fun isSessionJsonHead(head: ByteArray, n: Int): Boolean {
+    val text = String(head, 0, n, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+    return text.startsWith("{")
+}
 
 fun isAccountHash(name: String) = HashRegex.matches(name)
 
@@ -293,9 +300,12 @@ class ImportChannel(private val resolver: ContentResolver?, private val ws: Work
         val published = mutableListOf<File>()
         try {
             val result = input.buffered().use { stream ->
-                stream.mark(4)
-                val magic = ByteArray(4); val n = stream.read(magic); stream.reset()
-                if (n == 4 && magic[0] == 80.toByte() && magic[1] == 75.toByte())
+                stream.mark(65536)
+                val head = ByteArray(65536); val n = stream.read(head); stream.reset()
+                val magic = head.copyOf(minOf(4, maxOf(n, 0)))
+                if (isSessionJsonHead(head, maxOf(n, 0)))
+                    importSessionJson(stream, stage, token)
+                else if (magic.size == 4 && magic[0] == 80.toByte() && magic[1] == 75.toByte())
                     unpack(stream, stage, token, onFile)
                 else {
                     val id = "import_${token}_manual"
@@ -320,6 +330,17 @@ class ImportChannel(private val resolver: ContentResolver?, private val ws: Work
             published.forEach { it.deleteRecursively() }
             throw e
         } finally { stage.deleteRecursively() }
+    }
+
+    /** A conversation exported by WeDeep: a plain database with no WeChat key or encryption step. */
+    private fun importSessionJson(input: InputStream, stage: File, token: String): ImportResult {
+        val bytes = input.readBytes()
+        require(bytes.size <= MaxSessionJsonBytes) { "Conversation file too large" }
+        val session = parseSessionJson(String(bytes, Charsets.UTF_8))
+        val id = "import_${token}_json"
+        val target = File(stage, "$id/plain.db").apply { parentFile.mkdirs() }
+        writeSessionDb(target, session)
+        return ImportResult(listOf(id), 1)
     }
 
     private fun copyBounded(input: InputStream, target: File) {

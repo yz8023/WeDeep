@@ -125,9 +125,11 @@ class AccountsViewModel(private val hub: WeChatHub) : ViewModel() {
                 imported.accounts.forEach { h ->
                     hub.workspace.writeMeta((hub.workspace.readMeta(h) ?: AccountMeta(h)).copy(source = Source.Import.name, lastError = "", decryptedAt = 0))
                 }
-                hub.select(imported.accounts.first())
+                val first = imported.accounts.first()
+                hub.select(first)
                 hub.invalidate()
-                hub.startPrepare(imported.accounts.first(), force = true)
+                // Conversation files already carry a readable plain.db; only raw databases need decryption.
+                if (!hub.workspace.plain(first).isFile) hub.startPrepare(first, force = true)
             }
         }
     }

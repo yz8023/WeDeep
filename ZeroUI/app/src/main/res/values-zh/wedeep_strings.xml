@@ -65,7 +65,7 @@
     <string name="wd_section_data">数据</string>
     <string name="wd_section_source">添加数据</string>
     <string name="wd_source_import">导入数据包</string>
-    <string name="wd_source_import_sub">账号目录的 zip，或单个 EnMicroMsg.db</string>
+    <string name="wd_source_import_sub">账号目录的 zip、单个 EnMicroMsg.db，或导出的会话 JSON</string>
     <string name="wd_source_root">通过 Root 读取</string>
     <string name="wd_status_not_ready">未解密</string>
     <string name="wd_video_missing">找不到视频文件</string>

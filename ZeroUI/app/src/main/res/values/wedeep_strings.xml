@@ -65,7 +65,7 @@
     <string name="wd_section_data">Data</string>
     <string name="wd_section_source">Add data</string>
     <string name="wd_source_import">Import a package</string>
-    <string name="wd_source_import_sub">A zip of the account folder, or a single EnMicroMsg.db</string>
+    <string name="wd_source_import_sub">A zip of the account folder, a single EnMicroMsg.db, or an exported conversation JSON</string>
     <string name="wd_source_root">Read with root</string>
     <string name="wd_status_not_ready">Not decrypted</string>
     <string name="wd_video_missing">Video file not found</string>
