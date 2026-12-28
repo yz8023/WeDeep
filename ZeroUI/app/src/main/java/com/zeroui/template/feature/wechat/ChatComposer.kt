@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zeroui.kit.components.HorizontalDivider
@@ -91,12 +93,13 @@ private val IconTransfer = svgIcon("Transfer",
 private val IconMic = svgIcon("Mic",
     "M9 3.5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z", "M5.5 11a6.5 6.5 0 0 0 13 0", "M12 17.5V21", "M9 21h6")
 
-private data class MoreItem(val label: String, val icon: ImageVector)
+/** [available] items are wired up; the rest show 规划中 and explain on tap. */
+private data class MoreItem(val label: String, val icon: ImageVector, val available: Boolean = false)
 
 private val MoreChoices = listOf(
-    MoreItem("相册", IconAlbum), MoreItem("拍摄", IconCamera),
-    MoreItem("视频通话", IconVideo), MoreItem("位置", IconLocation),
-    MoreItem("红包", IconPacket), MoreItem("礼物", IconGift),
+    MoreItem("相册", IconAlbum, available = true), MoreItem("拍摄", IconCamera),
+    MoreItem("视频", IconVideo, available = true), MoreItem("视频通话", IconVideo),
+    MoreItem("位置", IconLocation), MoreItem("红包", IconPacket), MoreItem("礼物", IconGift),
     MoreItem("转账", IconTransfer), MoreItem("语音输入", IconMic),
 )
 
@@ -111,8 +114,14 @@ private val EmoticonNames = listOf(
 )
 
 @Composable
-fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
+fun ChatComposer(
+    modifier: Modifier = Modifier,
+    onSend: (String) -> Unit = {},
+    onSendMedia: (android.net.Uri, Boolean) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onSendMedia(uri, false) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onSendMedia(uri, true) }
     var panel by remember { mutableStateOf(ComposerPanel.None) }
     var text by remember { mutableStateOf("") }
     fun notReady(feature: String = "该功能") = Toast.makeText(context, "$feature 规划中，暂未接入，目前支持文字消息", Toast.LENGTH_SHORT).show()
@@ -155,7 +164,13 @@ fun ChatComposer(modifier: Modifier = Modifier, onSend: (String) -> Unit = {}) {
                 onSend = { if (text.isNotBlank()) { onSend(text); text = "" } },
                 canSend = text.isNotBlank(),
             )
-            ComposerPanel.More -> MorePanel(onPick = { notReady(it) })
+            ComposerPanel.More -> MorePanel(onPick = { item ->
+                when (item.label) {
+                    "相册" -> imagePicker.launch(arrayOf("image/*"))
+                    "视频" -> videoPicker.launch(arrayOf("video/*"))
+                    else -> notReady(item.label)
+                }
+            })
             else -> Unit
         }
     }
@@ -269,14 +284,14 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRoundRectGlasse
 }
 
 @Composable
-private fun MorePanel(onPick: (String) -> Unit) {
+private fun MorePanel(onPick: (MoreItem) -> Unit) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         modifier = Modifier.fillMaxWidth().height(230.dp).background(ZeroTheme.colors.page).padding(vertical = 16.dp),
     ) {
         items(MoreChoices) { item ->
             Column(
-                Modifier.fillMaxWidth().clickable { onPick(item.label) }.padding(vertical = 8.dp),
+                Modifier.fillMaxWidth().clickable { onPick(item) }.padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
@@ -287,7 +302,7 @@ private fun MorePanel(onPick: (String) -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(item.label, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
-                Text("规划中", fontSize = 10.sp, color = ZeroTheme.colors.contentMuted)
+                if (!item.available) Text("规划中", fontSize = 10.sp, color = ZeroTheme.colors.contentMuted)
             }
         }
     }

@@ -39,6 +39,32 @@ class WeChatHub(context: Context) {
 
     fun restorer() = AccountRestore(appContext, workspace)
 
+    /** Copies a user-picked file into the workspace staging area; the caller deletes it when done. */
+    fun stageUpload(uri: android.net.Uri, maxBytes: Long): java.io.File {
+        val token = java.util.UUID.randomUUID().toString().replace("-", "")
+        val target = java.io.File(workspace.root, "_upload-$token").apply { parentFile?.mkdirs() }
+        try {
+            val input = requireNotNull(appContext.contentResolver.openInputStream(uri)) { "文件无法读取" }
+            input.use { src ->
+                target.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        total += n
+                        require(total <= maxBytes) { "文件超过大小限制" }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            return target
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
+    }
+
     private val _current = MutableStateFlow(initialAccount())
     /** Hash of the selected account, or null when nothing is available. */
     val current: StateFlow<String?> = _current.asStateFlow()

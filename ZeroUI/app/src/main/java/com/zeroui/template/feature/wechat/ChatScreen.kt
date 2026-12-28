@@ -319,7 +319,32 @@ class ChatViewModel(private val hub: WeChatHub, private val talker: String, priv
         }
     }
 
-    private companion object { const val PageSize = 50 }
+    /** Writes a picked picture or video into the edit copy, like a text message. */
+    fun sendMedia(uri: android.net.Uri, video: Boolean) {
+        if (!valid()) return
+        val account = accountId ?: return
+        viewModelScope.launch {
+            var staged: java.io.File? = null
+            try {
+                staged = withContext(Dispatchers.IO) { hub.stageUpload(uri, if (video) MaxVideoBytes else MaxImageBytes) }
+                withContext(Dispatchers.IO) { hub.editorRepo.sendMedia(account, talker, staged, video) }
+                if (valid()) {
+                    state.update { it.copy(notice = "已写入编辑副本，写回微信后生效") }
+                    refreshPending()
+                }
+            } catch (_: CancellationException) { } catch (e: Exception) {
+                if (valid()) state.update { it.copy(notice = "发送失败：${e.message.orEmpty().take(140)}") }
+            } finally {
+                staged?.delete()
+            }
+        }
+    }
+
+    private companion object {
+        const val PageSize = 50
+        const val MaxImageBytes = 25L * 1024 * 1024
+        const val MaxVideoBytes = 200L * 1024 * 1024
+    }
 }
 
 fun contentUri(context: Context, file: File): Uri =
@@ -431,7 +456,7 @@ fun ChatScreen(talker: String, focus: Long, onBack: () -> Unit, onNavigate: (App
                     }
                 }
             }
-            if (!ui.invalidated) ChatComposer(onSend = vm::send)
+            if (!ui.invalidated) ChatComposer(onSend = vm::send, onSendMedia = vm::sendMedia)
         }
     }
 

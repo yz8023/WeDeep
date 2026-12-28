@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
+import app.wedeep.core.media.MediaPaths
 import app.wedeep.core.model.TimeAdjustment
 import java.io.File
 import java.security.MessageDigest
@@ -30,6 +31,11 @@ data class EditOperation(val id: String, val kind: String, val createdAt: Long, 
 class EditConflict(message: String) : IllegalStateException(message)
 
 class ChatEditorRepository(private val hub: WeChatHub) {
+    private companion object {
+        const val MaxImageBytes = 25L * 1024 * 1024
+        const val MaxVideoBytes = 200L * 1024 * 1024
+    }
+
     private val ws get() = hub.workspace
     private data class Change(val id: Long, val talker: String, val before: Long, val after: Long, val fingerprint: String)
     private data class Ticket(val preview: TimeEditPreview, val revision: Long, val epoch: Int, val scope: EditScope, val summaries: Map<String,JsonObject?>, val rows: List<Change>, val createdAt: Long)
@@ -262,6 +268,134 @@ class ChatEditorRepository(private val hub: WeChatHub) {
                 db.setTransactionSuccessful()
                 id
             } finally { db.endTransaction() }
+        }
+    }
+
+    /**
+     * Copies a picture or video into the account media folder and writes a sent message that
+     * references it. The file is copied, not moved, so the original stays where the user chose it.
+     */
+    @Synchronized fun sendMedia(account: String, talker: String, source: File, video: Boolean, cancelled: () -> Boolean = { false }): Long {
+        guard(account, cancelled)
+        require(source.isFile && source.length() > 0) { "文件不存在或为空" }
+        require(source.length() <= if (video) MaxVideoBytes else MaxImageBytes) {
+            if (video) "视频超过 200 MB" else "图片超过 25 MB"
+        }
+        val head = ByteArray(12).let { buf -> source.inputStream().use { input -> buf.copyOf(maxOf(0, input.read(buf))) } }
+        val media = ws.media(account).apply { mkdirs() }
+        val md5 = md5Hex(source)
+        val stored: String
+        if (video) {
+            require(head.size >= 8 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp") { "不是 MP4 视频" }
+            stored = "$md5.mp4"
+            copyAtomically(source, File(media, "video/$md5.mp4"))
+            videoCover(File(media, "video/$md5.mp4"))?.let { cover -> writeBytesAtomically(File(media, "video/$md5.jpg"), cover) }
+        } else {
+            val jpeg = head.size >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte()
+            val png = head.size >= 4 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte() && head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()
+            require(jpeg || png) { "只支持 JPEG 与 PNG 图片" }
+            stored = md5
+            val dir = "image2/${md5.substring(0, 2)}/${md5.substring(2, 4)}"
+            copyAtomically(source, File(media, "$dir/$md5" + if (jpeg) ".jpg" else ""))
+            thumbnail(source)?.let { thumb -> writeBytesAtomically(File(media, "$dir/th_$md5"), thumb) }
+        }
+        guard(account, cancelled)
+        return open(account, cancelled).use { db ->
+            db.beginTransaction()
+            try {
+                guard(account, cancelled)
+                val values = db.rawQuery("SELECT * FROM message WHERE talker=? ORDER BY createTime DESC, msgId DESC LIMIT 1", arrayOf(talker)).use { c ->
+                    if(!c.moveToFirst()) null else ContentValues().also { DatabaseUtils.cursorRowToContentValues(c, it) }
+                } ?: error("该会话没有可参照的消息结构，无法发送")
+                val now = System.currentTimeMillis()
+                val id = db.rawQuery("SELECT coalesce(max(msgId),0)+1 FROM message", null).use { c -> c.moveToFirst(); c.getLong(0) }
+                values.put("msgId", id)
+                if(values.containsKey("msgSvrId")) values.put("msgSvrId", -now - id)
+                values.put("type", if (video) 43 else 3)
+                values.put("isSend", 1)
+                values.put("createTime", now)
+                values.put("talker", talker)
+                values.put("content", "")
+                values.put("imgPath", stored)
+                for(blob in listOf("lvbuffer", "payload")) if(values.containsKey(blob)) values.putNull(blob)
+                db.insertOrThrow("message", null, values)
+                val op = operation(db, "SEND", if (video) "视频" else "图片", TimeZone.getDefault().id)
+                db.execSQL("INSERT INTO __wd_changes(op,msgId,talker,beforeTime,afterTime,beforeHash,afterHash,reverted) VALUES(?,?,?,?,?,?,?,0)",
+                    arrayOf<Any?>(op, id, talker, 0L, now, "", rowHash(db, id)))
+                db.execSQL("UPDATE __wd_meta SET revision=revision+1")
+                db.setTransactionSuccessful()
+                id
+            } finally { db.endTransaction() }
+        }
+    }
+
+    /** Media files of pending sent pictures and videos, as (path below the account folder, local file). */
+    fun pendingMedia(account: String): List<Pair<String, File>> {
+        if (!draft(account).isFile) return emptyList()
+        val stored = open(account) { false }.use { db ->
+            db.rawQuery("SELECT m.type, m.imgPath FROM __wd_changes c JOIN __wd_ops o ON o.id=c.op JOIN message m ON m.msgId=c.msgId AND m.talker=c.talker WHERE o.kind='SEND' AND c.reverted=0 AND m.type IN (3,43)", null).use { c ->
+                buildList { while (c.moveToNext()) add(c.getInt(0) to c.getString(1).orEmpty()) }
+            }
+        }
+        val root = ws.media(account)
+        return stored.flatMap { (type, name) ->
+            val candidates = if (type == 43) MediaPaths.video(name) + MediaPaths.videoThumb(name) else MediaPaths.image(name, true)
+            candidates.distinct().map { it to File(root, it) }.filter { (_, file) -> file.isFile }
+        }.distinctBy { it.first }
+    }
+
+    private fun md5Hex(file: File): String {
+        val digest = MessageDigest.getInstance("MD5")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun copyAtomically(source: File, target: File) {
+        if (target.isFile && target.length() == source.length()) return
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, target.name + ".part-" + UUID.randomUUID().toString().take(8))
+        source.inputStream().use { input -> temp.outputStream().use { input.copyTo(it, 64 * 1024) } }
+        check(temp.renameTo(target)) { "写入媒体文件失败" }
+    }
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, target.name + ".part-" + UUID.randomUUID().toString().take(8))
+        temp.writeBytes(bytes)
+        check(temp.renameTo(target)) { "写入缩略图失败" }
+    }
+
+    /** JPEG thumbnail at most 480 px on the long side, decoded with sampling to keep memory small. */
+    private fun thumbnail(source: File): ByteArray? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(source.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 960) sample *= 2
+        val bitmap = android.graphics.BitmapFactory.decodeFile(source.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+        bitmap.recycle()
+        return out.toByteArray()
+    }
+
+    /** First frame of a video as JPEG, or null when the platform cannot read it. */
+    private fun videoCover(video: File): ByteArray? {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(video.path)
+            val frame = retriever.getFrameAtTime(0) ?: return null
+            val out = java.io.ByteArrayOutputStream()
+            frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
+        } finally {
+            retriever.release()
         }
     }
 
@@ -622,6 +756,11 @@ fp() {
             }
             val sha = sha256(target, cancelled)
             check(sha == sha256(artifact.encrypted, cancelled)) { "安装包复制校验不一致，已停止" }
+            // Pending sent pictures and videos travel with the package; install.sh copies media/ into the account folder.
+            for ((rel, file) in repo.pendingMedia(account)) {
+                guard(account, cancelled)
+                File(dir, "media/$rel").apply { parentFile?.mkdirs() }.let { file.copyTo(it, overwrite = true) }
+            }
             val remote = remoteDir(account)
             File(dir, "install.sh").writeText(offlineInstallScript(remote, sha, liveFingerprint(account, cancelled)))
             val manifest = buildJsonObject {
@@ -666,6 +805,14 @@ fp() {
         check(identity.packageName == "com.tencent.mm")
         val pkg = createPackage(account, cancelled, progress)
         guard(account, cancelled)
+        // Media files first: they are additive, and the database step below verifies its own result.
+        for ((rel, file) in repo.pendingMedia(account)) {
+            guard(account, cancelled)
+            val remote = "${pkg.remoteDir}/$rel"
+            hub.root.exec("mkdir -p ${q(remote.substringBeforeLast('/'))}")
+            check(hub.root.push(file, remote)) { "推送媒体文件失败：$rel" }
+            hub.root.exec("chown --reference=${q(pkg.remoteDir)} ${q(remote)} 2>/dev/null; restorecon ${q(remote)} 2>/dev/null; true")
+        }
         val stamp = stamp()
         val staged = "${pkg.remoteDir}/EnMicroMsg.db.wedeep-$stamp.new"
         progress("PUSHING", 0, 1)
