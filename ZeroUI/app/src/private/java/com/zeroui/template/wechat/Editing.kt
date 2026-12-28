@@ -337,7 +337,7 @@ class ChatEditorRepository(private val hub: WeChatHub) {
         guard(account, cancelled)
         require(durationMs in 1000..60_000L) { "语音时长需在 1 到 60 秒之间" }
         val stored = UUID.randomUUID().toString().replace("-", "")
-        val h = md5Hex(stored)
+        val h = MessageDigest.getInstance("MD5").digest(stored.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
         val target = File(ws.media(account), "voice2/${h.substring(0, 2)}/${h.substring(2, 4)}/msg_$stored.amr")
         SilkEncoder.encode(pcm, target)
         guard(account, cancelled)
