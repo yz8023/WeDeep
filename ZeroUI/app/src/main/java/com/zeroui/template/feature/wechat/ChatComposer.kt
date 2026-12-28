@@ -44,7 +44,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.core.content.ContextCompat
 import android.Manifest
 import android.content.pm.PackageManager
+import com.zeroui.template.wechat.ClassicEmoji
 import com.zeroui.template.wechat.VoiceRecorder
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -106,7 +113,7 @@ private val IconMic = svgIcon("Mic",
 private data class MoreItem(val label: String, val icon: ImageVector, val available: Boolean = false)
 
 private val MoreChoices = listOf(
-    MoreItem("相册", IconAlbum, available = true), MoreItem("拍摄", IconCamera),
+    MoreItem("相册", IconAlbum, available = true), MoreItem("拍摄", IconCamera, available = true),
     MoreItem("视频", IconVideo, available = true), MoreItem("视频通话", IconVideo),
     MoreItem("位置", IconLocation), MoreItem("红包", IconPacket), MoreItem("礼物", IconGift),
     MoreItem("转账", IconTransfer), MoreItem("语音输入", IconMic),
@@ -132,6 +139,13 @@ fun ChatComposer(
     val context = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onSendMedia(uri, false) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onSendMedia(uri, true) }
+    val appContext = LocalContext.current
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val file = cameraFile
+        cameraFile = null
+        if (saved && file != null && file.length() > 0) onSendMedia(contentUri(appContext, file), false) else file?.delete()
+    }
     var panel by remember { mutableStateOf(ComposerPanel.None) }
     var text by remember { mutableStateOf("") }
     fun notReady(feature: String = "该功能") = Toast.makeText(context, "$feature 规划中，暂未接入，目前支持文字消息", Toast.LENGTH_SHORT).show()
@@ -181,6 +195,12 @@ fun ChatComposer(
                 when (item.label) {
                     "相册" -> imagePicker.launch(arrayOf("image/*"))
                     "视频" -> videoPicker.launch(arrayOf("video/*"))
+                    "拍摄" -> {
+                        val file = File(appContext.cacheDir, "share/camera_${System.currentTimeMillis()}.jpg")
+                        file.parentFile?.mkdirs()
+                        cameraFile = file
+                        camera.launch(contentUri(appContext, file))
+                    }
                     else -> notReady(item.label)
                 }
             })
@@ -197,12 +217,13 @@ private fun EmojiPanel(onPick: (String) -> Unit, onSend: () -> Unit, canSend: Bo
             columns = GridCells.Fixed(8),
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
         ) {
-            items(EmoticonNames) { (name, kind) ->
+            items(ClassicEmojiNames.size) { i ->
+                val name = ClassicEmojiNames[i]
                 Box(
                     Modifier.padding(4.dp).size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { onPick(name) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Emoticon(kind)
+                    EmojiFace(i, name)
                 }
             }
         }
@@ -363,5 +384,115 @@ private fun MorePanel(onPick: (MoreItem) -> Unit) {
                 if (!item.available) Text("规划中", fontSize = 10.sp, color = ZeroTheme.colors.contentMuted)
             }
         }
+    }
+}
+
+/**
+ * Names of the classic WeChat emoticons, in WeChat's index order (qqemoji/N.wxam).
+ * Only 0–87 are listed: the names for 88 onward were checked against the artwork and did not match.
+ */
+private val ClassicEmojiNames = listOf(
+    "微笑",
+    "撇嘴",
+    "色",
+    "发呆",
+    "得意",
+    "流泪",
+    "害羞",
+    "闭嘴",
+    "睡",
+    "大哭",
+    "尴尬",
+    "发怒",
+    "调皮",
+    "呲牙",
+    "惊讶",
+    "难过",
+    "酷",
+    "冷汗",
+    "抓狂",
+    "吐",
+    "偷笑",
+    "愉快",
+    "白眼",
+    "傲慢",
+    "饥饿",
+    "困",
+    "惊恐",
+    "流汗",
+    "憨笑",
+    "悠闲",
+    "大兵",
+    "奋斗",
+    "咒骂",
+    "疑问",
+    "嘘",
+    "晕",
+    "折磨",
+    "衰",
+    "骷髅",
+    "敲打",
+    "再见",
+    "擦汗",
+    "抠鼻",
+    "鼓掌",
+    "糗大了",
+    "坏笑",
+    "左哼哼",
+    "右哼哼",
+    "哈欠",
+    "鄙视",
+    "委屈",
+    "快哭了",
+    "阴险",
+    "亲亲",
+    "吓",
+    "可怜",
+    "菜刀",
+    "西瓜",
+    "啤酒",
+    "篮球",
+    "乒乓",
+    "咖啡",
+    "饭",
+    "猪头",
+    "玫瑰",
+    "凋谢",
+    "嘴唇",
+    "爱心",
+    "心碎",
+    "蛋糕",
+    "闪电",
+    "炸弹",
+    "刀",
+    "足球",
+    "瓢虫",
+    "便便",
+    "月亮",
+    "太阳",
+    "礼物",
+    "拥抱",
+    "强",
+    "弱",
+    "握手",
+    "胜利",
+    "抱拳",
+    "勾引",
+    "拳头",
+    "差劲"
+)
+
+/** The decoded WeChat artwork when this device has WeChat installed; the hand-drawn face otherwise. */
+@Composable
+private fun EmojiFace(index: Int, name: String) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(null, index) {
+        value = withContext(Dispatchers.IO) { ClassicEmoji.load(context, index)?.asImageBitmap() }
+    }
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(bitmap = loaded, contentDescription = name, modifier = Modifier.size(30.dp))
+    } else {
+        Emoticon(EmoticonNames.firstOrNull { it.first == name }?.second ?: 0)
     }
 }
